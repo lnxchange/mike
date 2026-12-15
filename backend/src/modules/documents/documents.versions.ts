@@ -5,9 +5,9 @@ import {
 import { copyDocumentVersionFiles } from "./documents.copyFiles";
 import { createDocumentVersion } from "./documents.lifecycle";
 import {
-    saveSyncedMatterVersionToSharePoint,
-    type SharePointSaveResult,
-} from "../integrations/integrations.service";
+    SharePointVersionSync,
+    type SharePointVersionSyncResult,
+} from "../../lib/sharePointVersionSync";
 // Version lifecycle for documents: listing, creating one from another
 // document's bytes, renaming, and deleting versions.
 //
@@ -295,7 +295,7 @@ export async function createVersionFromDocument(
         };
     }
 
-    await saveSyncedMatterVersionToSharePoint(db, {
+    await SharePointVersionSync.save(db, {
         documentId,
         versionId: versionRow.id as string,
         storagePath: key,
@@ -374,7 +374,7 @@ export async function saveSharePointDraft(
               created_at: string;
               filename: string | null;
           };
-          sharepoint: Extract<SharePointSaveResult, { ok: true }>;
+          sharepoint: Extract<SharePointVersionSyncResult, { ok: true }>;
       }
     | {
           ok: false;
@@ -516,7 +516,7 @@ export async function saveSharePointDraft(
         };
     }
 
-    const sharepoint = await saveSyncedMatterVersionToSharePoint(db, {
+    const sharepoint = await SharePointVersionSync.save(db, {
         documentId,
         versionId: versionRow.id as string,
         storagePath: key,

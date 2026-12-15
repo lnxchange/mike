@@ -12,6 +12,10 @@
 // Design note: docs/integrations/sharepoint-zoho-matter-sync.md.
 
 import { recordSharePointVersion } from "../documents/documents.service";
+import {
+  SharePointVersionSync,
+  type SharePointVersionSyncResult,
+} from "../../lib/sharePointVersionSync";
 import { checkProjectAccess, getOrgRole } from "../../lib/access";
 import { enqueueProjectMatterBrief } from "../memory/memory.service";
 import {
@@ -708,18 +712,7 @@ async function listProcessingDocuments(
   return files;
 }
 
-export type SharePointSaveResult =
-  | {
-      ok: true;
-      filename: string;
-      webUrl: string | null;
-      created: boolean;
-    }
-  | {
-      ok: false;
-      kind: "skipped" | "conflict" | "unavailable";
-      detail: string;
-    };
+export type SharePointSaveResult = SharePointVersionSyncResult;
 
 /**
  * After a lawyer saves a version on a synced matter, ask the filer to put
@@ -879,6 +872,8 @@ export async function saveSyncedMatterVersionToSharePoint(
     };
   }
 }
+
+SharePointVersionSync.register(saveSyncedMatterVersionToSharePoint);
 
 function filerStatusError(status: number): Error {
   return new Error(`filer answered ${status}`);

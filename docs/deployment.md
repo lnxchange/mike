@@ -361,6 +361,41 @@ The deadline covers parsing, not storage/database I/O. No new migration is
 needed beyond #721's `20261027_01_document_text_failed_jobs.sql`.
 `EXTRACTION_ISOLATION=off` bypasses subprocess protection for tests/emergencies.
 
+### The parser's own user, and LibreOffice
+
+The parser and LibreOffice open files from users. On Linux a process can read
+the environment of any process running as the same user from
+`/proc/<pid>/environ`. `EXTRACTION_USER_ID` names the numeric user (and group)
+id the parser and LibreOffice run as instead. Only a backend running as root
+can start a process as another user.
+
+This fork's backend image runs as the non-root `node` user (uid 1000). It
+creates `mike-parser` (uid 10001) and builds `/opt/mike-soffice-jail`, and it
+leaves `EXTRACTION_USER_ID` and `SOFFICE_JAIL_DIR` unset. Setting either on
+that user makes extraction fail, or logs a startup warning, because the
+process cannot switch user or call `chroot`. LibreOffice still starts with an
+environment built from a short allowlist (no Supabase service-role key, no
+API-key encryption secret, no provider API keys), a throwaway profile that
+refuses linked content, macros and HTTP(S), and a scratch directory that is
+removed afterwards. The parser child is built the same way. A file that is
+not Word, PowerPoint or RTF is not given to LibreOffice.
+
+A Nixpacks build (`backend/nixpacks.toml`, which is how Railway builds this
+fork today) installs LibreOffice but does not apply the Dockerfile user or
+the jail. That process starts as root unless the service is switched to
+`backend/Dockerfile`. The allowlist in the code still applies on either build.
+
+To confine LibreOffice and run the parser as `mike-parser`, start the
+container as root and set `EXTRACTION_USER_ID=10001` and
+`SOFFICE_JAIL_DIR=/opt/mike-soffice-jail`. The host must permit `chroot`
+(`CAP_SYS_CHROOT`, a Docker default). Without it the backend logs a warning
+on the first conversion and runs LibreOffice unconfined, still without the
+backend's credentials in its environment.
+
+The backend and worker log a warning at startup when the parser would run as
+root, when `EXTRACTION_USER_ID` is not a numeric id other than 0, and when it
+is set but the backend is not root.
+
 ## Environment
 
 Copy the maintained examples:

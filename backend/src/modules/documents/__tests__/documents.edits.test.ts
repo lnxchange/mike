@@ -24,9 +24,6 @@ vi.mock("../../../lib/dbq/enqueue", () => dbq);
 vi.mock("../../../lib/docxTrackedChanges", () => docx);
 vi.mock("../../../lib/access", () => access);
 vi.mock("../../../lib/permissions", () => ({ can: () => true }));
-vi.mock("../../integrations/integrations.service", () => ({
-  saveSyncedMatterVersionToSharePoint: vi.fn(async () => undefined),
-}));
 vi.mock("../../../lib/downloadTokens", () => ({
   buildDownloadUrl: () => "https://example.test/download",
 }));
@@ -42,6 +39,13 @@ vi.mock("../../../lib/documentVersions", async (importOriginal) => ({
 }));
 
 import { resolveEdit } from "../documents.edits";
+import { SharePointVersionSync } from "../../../lib/sharePointVersionSync";
+
+SharePointVersionSync.register(async () => ({
+  ok: false,
+  kind: "skipped",
+  detail: "not configured",
+}));
 
 const PENDING_EDIT = {
   id: "edit-1",

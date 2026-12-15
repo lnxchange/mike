@@ -1,3 +1,7 @@
+import { accessSync, constants, statSync } from "node:fs";
+import path from "node:path";
+import { extractionIsolated, extractionLauncher, extractionUserId } from "./extraction/limits";
+
 function required(env: NodeJS.ProcessEnv, names: readonly string[]): string {
   for (const name of names) {
     const value = env[name]?.trim();
@@ -267,6 +271,59 @@ export function storagePublicEndpointWarnings(
     ];
   }
   return [];
+}
+
+/**
+ * Why the isolated document parser cannot be launched, or [] when it can. On
+ * Linux it runs through prlimit; an image without util-linux otherwise boots
+ * cleanly and then fails every extraction and DOCX upload with a bare ENOENT.
+ * A warning, not a boot failure: a deployment that never processes documents
+ * still works.
+ *
+ * Also warns when EXTRACTION_USER_ID is unusable. Only a root backend can
+ * start the parser as that user. This image runs as a non-root user and
+ * leaves the variable unset, so the warning stays quiet there.
+ */
+export function extractionLauncherWarnings(
+  env: NodeJS.ProcessEnv = process.env,
+  platform: NodeJS.Platform = process.platform,
+  backendUserId: number | null = process.getuid?.() ?? null,
+): string[] {
+  const warnings: string[] = [];
+  const launcher = extractionIsolated(env) ? extractionLauncher(platform) : null;
+  if (launcher && !onPath(launcher, env.PATH)) {
+    warnings.push(
+      `${launcher} was not found on PATH: text extraction and DOCX uploads will fail. Install util-linux (the official backend image includes it; docs/deployment.md). Extraction recovers without a restart once it is on PATH.`,
+    );
+  }
+  if (!extractionIsolated(env) || platform === "win32") return warnings;
+  const parserUser = extractionUserId(env);
+  if (env.EXTRACTION_USER_ID?.trim() && parserUser === null) {
+    warnings.push("EXTRACTION_USER_ID must be the numeric id of a user other than root; the document parser runs as the backend's own user.");
+  } else if (parserUser !== null && backendUserId !== 0) {
+    warnings.push(`EXTRACTION_USER_ID is set, but only a backend running as root can start the document parser as user ${parserUser}: text extraction and DOCX uploads will fail. Run the backend as root or unset EXTRACTION_USER_ID.`);
+  } else if (parserUser === null && backendUserId === 0) {
+    warnings.push("The document parser runs as root, like the backend, so a file that exploits a parser bug could read the backend's secrets. Set EXTRACTION_USER_ID to an unprivileged user's id (docs/deployment.md).");
+  }
+  if (env.SOFFICE_JAIL_DIR?.trim() && platform === "linux" && (backendUserId !== 0 || parserUser === null)) {
+    warnings.push("SOFFICE_JAIL_DIR is set, but LibreOffice is only confined to it by a backend running as root with EXTRACTION_USER_ID set: it runs in the backend's own filesystem and can read any file its user can (docs/deployment.md).");
+  }
+  return warnings;
+}
+
+// Resolved the way spawn() will (no shell); empty entries are skipped rather
+// than read as the working directory.
+function onPath(name: string, pathValue = ""): boolean {
+  return pathValue.split(path.delimiter).some((dir) => {
+    if (!dir) return false;
+    try {
+      const file = path.join(dir, name);
+      accessSync(file, constants.X_OK);
+      return statSync(file).isFile();
+    } catch {
+      return false;
+    }
+  });
 }
 
 /**

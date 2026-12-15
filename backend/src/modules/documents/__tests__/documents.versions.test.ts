@@ -32,10 +32,7 @@ vi.mock("../../../lib/storage", async (importOriginal) => ({
 vi.mock("../../../lib/queue/conversionQueue", () => ({
   enqueueConversion: mocks.enqueueConversion,
 }));
-vi.mock("../../integrations/integrations.service", () => ({
-  saveSyncedMatterVersionToSharePoint: vi.fn(async () => undefined),
-}));
-import { saveSyncedMatterVersionToSharePoint } from "../../integrations/integrations.service";
+import { SharePointVersionSync } from "../../../lib/sharePointVersionSync";
 import { AppError } from "../../../lib/appError";
 import { diagnosticErrorTags } from "../../../lib/observability/sentryPrivacy";
 import { StorageOperationError } from "../../../lib/storage";
@@ -44,6 +41,14 @@ import {
   deleteVersion,
   saveSharePointDraft,
 } from "../documents.versions";
+const saveToSharePoint = vi.fn(
+  async (): Promise<import("../../../lib/sharePointVersionSync").SharePointVersionSyncResult> => ({
+    ok: false,
+    kind: "skipped",
+    detail: "not configured",
+  }),
+);
+
 const args = {
   documentId: "target",
   sourceDocumentId: "source",
@@ -82,6 +87,12 @@ const db = () => {
 };
 beforeEach(() => {
   vi.resetAllMocks();
+  saveToSharePoint.mockResolvedValue({
+    ok: false,
+    kind: "skipped",
+    detail: "not configured",
+  });
+  SharePointVersionSync.register(saveToSharePoint);
   vi.stubEnv("DB_JOBS_ENABLED", "true");
   vi.stubEnv("ASYNC_DOCUMENT_CONVERSION", "true");
   mocks.access.mockResolvedValue(access());
@@ -363,7 +374,7 @@ function draftDb(existingFilename: string | null) {
 }
 
 describe("saveSharePointDraft", () => {
-  const save = vi.mocked(saveSyncedMatterVersionToSharePoint);
+  const save = saveToSharePoint;
 
   beforeEach(() => {
     save.mockResolvedValue({

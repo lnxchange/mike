@@ -72,7 +72,7 @@ export {
 export {
     getUserApiKeys,
     saveUserApiKey,
-} from "../../lib/providerCredentials/store";
+} from "../../lib/providerCredentials/index";
 
 export { resolveUserChatSelection } from "./user.chatSelection";
 
