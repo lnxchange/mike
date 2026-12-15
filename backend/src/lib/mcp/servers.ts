@@ -321,6 +321,7 @@ export async function updateUserMcpConnector(
 }
 
 export async function completeUserMcpConnectorOAuth(
+    completingUserId: string,
     state: string,
     code: string,
     db: Db = createServerSupabase(),
@@ -330,6 +331,7 @@ export async function completeUserMcpConnectorOAuth(
     connector: McpConnectorSummary;
 }> {
     const completed = await completeMcpConnectorOAuthAuthorization(
+        completingUserId,
         state,
         code,
         db,
