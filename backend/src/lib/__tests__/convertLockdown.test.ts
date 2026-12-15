@@ -8,9 +8,18 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const SECRETS = {
   SUPABASE_SECRET_KEY: "sb_secret_test_value",
+  SUPABASE_URL: "https://project.supabase.test",
   USER_API_KEYS_ENCRYPTION_SECRET: "encryption-test-value",
+  AUTH_HANDOFF_ENCRYPTION_SECRET: "handoff-test-value",
+  DOWNLOAD_SIGNING_SECRET: "download-signing-test-value",
   R2_SECRET_ACCESS_KEY: "r2-test-value",
+  R2_ACCESS_KEY_ID: "r2-access-test-value",
   ANTHROPIC_API_KEY: "provider-test-value",
+  EXA_API_KEY: "exa-test-value",
+  FILER_BASE_URL: "https://filer.example.test",
+  FILER_FUNCTION_KEY: "filer-function-test-value",
+  MICROSOFT_OAUTH_CLIENT_ID: "ms-client-test-value",
+  MICROSOFT_OAUTH_CLIENT_SECRET: "ms-oauth-test-value",
 };
 
 let directory: string;
@@ -78,6 +87,11 @@ async function expectLockedDown(): Promise<void> {
     (name) => !["PATH", "LANG", "LC_ALL", "TZ", "HOME", "USERPROFILE", "TMPDIR", "TMP", "TEMP", "PWD", "SHLVL", "_", "OLDPWD", "__CF_USER_TEXT_ENCODING"].includes(name),
   );
   expect(inherited).toEqual([]);
+  // The allowlist is a copy for the child. The backend process keeps the
+  // filer, Supabase, and provider variables it was started with.
+  for (const [name, value] of Object.entries(SECRETS)) {
+    expect(process.env[name]).toBe(value);
+  }
 
   const registry = await readFile(join(directory, "seen-registry"), "utf8");
   expect(registry).toContain('oor:name="BlockUntrustedRefererLinks" oor:op="fuse"><value>true</value>');
@@ -129,12 +143,12 @@ describe("LibreOffice runs without the backend's environment", () => {
       '<?xml version="1.0"?><office:document office:mimetype="application/vnd.oasis.opendocument.presentation"/>',
     );
     await writeFile(join(directory, "report.ppt"), flatOpenDocument);
-    for (const attempt of [
-      convert.docxToPdf(flatOpenDocument),
+    await expect(convert.docxToPdf(flatOpenDocument)).rejects.toMatchObject({
+      code: "conversion_failed",
+    });
+    await expect(
       convert.officeFileToPdf(join(directory, "report.ppt"), join(directory, "out")),
-    ]) {
-      await expect(attempt).rejects.toMatchObject({ code: "conversion_failed" });
-    }
+    ).rejects.toMatchObject({ code: "conversion_failed" });
     await expect(readFile(join(directory, "seen-env"), "utf8")).rejects.toThrow();
   });
 });

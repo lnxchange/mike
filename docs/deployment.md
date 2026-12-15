@@ -377,13 +377,15 @@ process cannot switch user or call `chroot`. LibreOffice still starts with an
 environment built from a short allowlist (no Supabase service-role key, no
 API-key encryption secret, no provider API keys), a throwaway profile that
 refuses linked content, macros and HTTP(S), and a scratch directory that is
-removed afterwards. The parser child is built the same way. A file that is
+removed afterwards. The parser child is built the same way. That copy never
+replaces the backend process environment, so the filer, Microsoft, R2 and
+Supabase variables stay available to the server. A file that is
 not Word, PowerPoint or RTF is not given to LibreOffice.
 
-A Nixpacks build (`backend/nixpacks.toml`, which is how Railway builds this
-fork today) installs LibreOffice but does not apply the Dockerfile user or
-the jail. That process starts as root unless the service is switched to
-`backend/Dockerfile`. The allowlist in the code still applies on either build.
+The Railway service `mike` builds this Dockerfile with the repository root as
+its build context, and it has no custom start command, so `USER node` and
+`CMD` apply on deploy. `EXTRACTION_USER_ID` and `SOFFICE_JAIL_DIR` are unset
+there. `backend/nixpacks.toml` is not the builder for that service.
 
 To confine LibreOffice and run the parser as `mike-parser`, start the
 container as root and set `EXTRACTION_USER_ID=10001` and
