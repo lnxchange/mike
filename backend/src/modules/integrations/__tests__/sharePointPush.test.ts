@@ -1,10 +1,7 @@
 import { readFileSync } from "node:fs";
-import { dirname, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { resolve } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Db } from "../../../lib/supabase";
-
-const here = dirname(fileURLToPath(import.meta.url));
 
 const signed = vi.hoisted(() => vi.fn(async (path: string) => `https://files.example.test/${path}?sig=test`));
 
@@ -154,13 +151,13 @@ describe("SharePoint version sync reaches the filer unchanged", () => {
 
 describe("SharePoint version sync call sites", () => {
   function source(relativePath: string): string {
-    return readFileSync(resolve(here, relativePath), "utf8");
+    return readFileSync(resolve(process.cwd(), "src/modules", relativePath), "utf8");
   }
 
   it("still fires on the same document, edit and upload triggers", () => {
-    const edits = source("../../documents/documents.edits.ts");
-    const versions = source("../../documents/documents.versions.ts");
-    const uploads = source("../../uploads/uploads.processing.ts");
+    const edits = source("documents/documents.edits.ts");
+    const versions = source("documents/documents.versions.ts");
+    const uploads = source("uploads/uploads.processing.ts");
 
     expect(edits).toContain("if (mode === \"accept\" && doc.current_version_id)");
     expect(edits).toContain("storagePath: latestPath");
