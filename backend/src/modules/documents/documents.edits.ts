@@ -10,7 +10,7 @@ import { ensureDocAccess } from "../../lib/access";
 import { can, DOCUMENT_EDIT_FORBIDDEN } from "../../lib/permissions";
 import { downloadFilenameForVersion, type Db } from "./documents.shared";
 import { updateDocumentVersion } from "./documents.lifecycle";
-import { saveSyncedMatterVersionToSharePoint } from "../integrations/integrations.service";
+import { SharePointVersionSync } from "../../lib/sharePointVersionSync";
 // devLog comes from lib/chat/types (a leaf file — importing the whole chat
 // barrel here just for a logger would be a heavy dependency edge).
 import { devLog } from "../../lib/log";
@@ -194,7 +194,7 @@ export async function resolveEdit(
     }
 
     if (mode === "accept" && doc.current_version_id) {
-        await saveSyncedMatterVersionToSharePoint(db, {
+        await SharePointVersionSync.save(db, {
             documentId,
             versionId: doc.current_version_id as string,
             storagePath: latestPath,

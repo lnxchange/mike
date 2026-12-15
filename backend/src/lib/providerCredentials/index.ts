@@ -1,6 +1,7 @@
 // Shared, owner-aware credentials. Callers authorize owner-scoped writes.
 export {
     getUserApiKeys,
+    saveUserApiKey,
     getEffectiveApiKeys,
     getApiKeyStatusFor,
     getEffectiveApiKeyStatus,

@@ -1,0 +1,451 @@
+name: Backend CI
+
+# Backend checks for the LibreOffice lockdown, and a baseline of the same
+# checks against main. GitHub only offers workflow_dispatch for a workflow
+# that exists on the default branch. ci/baseline-main is main plus this file
+# and is not a pull request, so the push trigger is what starts that run
+# without changing main.
+
+on:
+  pull_request:
+  workflow_dispatch:
+  push:
+    branches:
+      - ci/baseline-main
+
+permissions:
+  contents: read
+
+concurrency:
+  group: backend-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Typecheck, build and Vitest
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7.1.0
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: backend/package-lock.json
+
+      - name: Validate package.json and lockfile parse
+        run: node -e "for (const f of ['package.json','package-lock.json']) JSON.parse(require('fs').readFileSync(f, 'utf8'))"
+
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm run build
+
+      - name: Vitest
+        id: vitest
+        run: npm test -- --reporter=json --reporter=default --outputFile=./vitest-results.json
+        continue-on-error: true
+
+      - name: List tests that did not pass
+        if: always()
+        run: |
+          node << 'END_SUMMARY'
+          const fs = require("fs");
+          const file = "vitest-results.json";
+          if (!fs.existsSync(file)) {
+            console.log("NO_VITEST_JSON");
+            process.exit(0);
+          }
+          const report = JSON.parse(fs.readFileSync(file, "utf8"));
+          const rows = [];
+          for (const suite of report.testResults || []) {
+            for (const test of suite.assertionResults || []) {
+              if (test.status === "passed") continue;
+              rows.push([test.status, suite.name, test.fullName].join("\t"));
+            }
+          }
+          rows.sort();
+          fs.writeFileSync("vitest-failures.txt", rows.join("\n") + (rows.length ? "\n" : ""));
+          console.log("total", report.numTotalTests, "passed", report.numPassedTests, "failed", report.numFailedTests, "pending", report.numPendingTests);
+          console.log("not_passed", rows.length);
+          for (const row of rows) console.log(row);
+          END_SUMMARY
+
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: vitest-results
+          path: |
+            backend/vitest-results.json
+            backend/vitest-failures.txt
+          if-no-files-found: ignore
+
+      - name: Fail the job when Vitest failed
+        if: steps.vitest.outcome == 'failure'
+        run: exit 1
+
+  docker:
+    name: Image build and container smoke
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Build backend/Dockerfile from the repository root
+        run: docker build -f backend/Dockerfile -t mike-backend-ci .
+
+      - name: Write the smoke script and placeholder environment
+        run: |
+          mkdir -p /tmp/proof
+          chmod 777 /tmp/proof
+          cat > /tmp/proof/container-smoke.cjs << 'END_SMOKE'
+          "use strict";
+
+          const { spawn } = require("node:child_process");
+          const fs = require("node:fs");
+          const os = require("node:os");
+          const path = require("node:path");
+          const JSZip = require("/app/node_modules/jszip");
+
+          const proof = process.env.SMOKE_PROOF_DIR || "/proof";
+          fs.mkdirSync(proof, { recursive: true });
+
+          const FORBIDDEN = [
+            "SUPABASE_SECRET_KEY",
+            "SUPABASE_URL",
+            "SUPABASE_PUBLISHABLE_KEY",
+            "SUPABASE_ANON_KEY",
+            "USER_API_KEYS_ENCRYPTION_SECRET",
+            "AUTH_HANDOFF_ENCRYPTION_SECRET",
+            "DOWNLOAD_SIGNING_SECRET",
+            "R2_SECRET_ACCESS_KEY",
+            "R2_ACCESS_KEY_ID",
+            "R2_ACCOUNT_ID",
+            "R2_BUCKET",
+            "ANTHROPIC_API_KEY",
+            "OPENAI_API_KEY",
+            "EXA_API_KEY",
+            "FILER_BASE_URL",
+            "FILER_FUNCTION_KEY",
+            "MATTER_SYNC_ORG_ID",
+            "MICROSOFT_OAUTH_CLIENT_ID",
+            "MICROSOFT_OAUTH_CLIENT_SECRET",
+            "MICROSOFT_OAUTH_TENANT_ID",
+            "FRONTEND_URL",
+            "API_PUBLIC_URL",
+          ];
+
+          function log(line) {
+            fs.appendFileSync(path.join(proof, "smoke.log"), line + "\n");
+            console.log(line);
+          }
+
+          function redact(text) {
+            let out = String(text);
+            for (const name of FORBIDDEN) {
+              const value = process.env[name];
+              if (value && value.length > 0) out = out.split(value).join("[redacted]");
+            }
+            return out;
+          }
+
+          function assertWrite(dir) {
+            fs.mkdirSync(dir, { recursive: true });
+            const file = path.join(dir, "mike-smoke-write");
+            fs.writeFileSync(file, "ok");
+            fs.unlinkSync(file);
+            log("WRITE_OK " + dir);
+          }
+
+          const convertSource = fs.readFileSync("/app/dist/lib/convert.js", "utf8");
+          const lockedDown = convertSource.includes("sofficeEnvironment");
+          const uid = typeof process.getuid === "function" ? process.getuid() : null;
+          log("UID=" + uid);
+          log("LOCKDOWN=" + lockedDown);
+          if (lockedDown && uid !== 1000) {
+            log("expected the image default user 1000");
+            process.exit(5);
+          }
+          assertWrite(os.tmpdir());
+          assertWrite("/tmp");
+          assertWrite(process.env.HOME || "/home/node");
+          assertWrite(path.join(process.env.HOME || "/home/node", ".cache", "mike-smoke"));
+          const profile = fs.mkdtempSync(path.join(os.tmpdir(), "lo-profile-"));
+          fs.writeFileSync(path.join(profile, "registrymodifications.xcu"), "<x/>");
+          log("WRITE_OK " + profile);
+
+          const wrapper = `#!/usr/bin/env node
+          const fs = require("fs");
+          const { spawn } = require("child_process");
+          const names = Object.keys(process.env).sort();
+          fs.appendFileSync(${JSON.stringify(path.join(proof, "child-env-names.txt"))}, "---\\n" + names.join("\\n") + "\\n");
+          const child = spawn("/usr/bin/soffice", process.argv.slice(2), { stdio: "inherit" });
+          child.on("exit", (code, signal) => process.exit(code === null ? 1 : code));
+          `;
+          const wrapperPath = path.join(proof, "soffice-wrapper.js");
+          fs.writeFileSync(wrapperPath, wrapper, { mode: 0o755 });
+          process.env.SOFFICE_BINARY_PATH = wrapperPath;
+
+          function xml(body) {
+            return '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n' + body;
+          }
+
+          async function writeZip(dest, files) {
+            const zip = new JSZip();
+            for (const [name, contents] of Object.entries(files)) zip.file(name, contents);
+            fs.writeFileSync(dest, await zip.generateAsync({ type: "nodebuffer", compression: "DEFLATE" }));
+          }
+
+          const work = fs.mkdtempSync(path.join(os.tmpdir(), "mike-smoke-"));
+          const docx = path.join(work, "sample.docx");
+          const pptx = path.join(work, "sample.pptx");
+          const rtf = path.join(work, "sample.rtf");
+          const other = path.join(work, "notes.txt");
+          const outDir = path.join(work, "out");
+          fs.mkdirSync(outDir);
+
+          const docxFiles = {
+            "[Content_Types].xml": xml(
+              '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">' +
+                '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>' +
+                '<Default Extension="xml" ContentType="application/xml"/>' +
+                '<Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>' +
+                "</Types>",
+            ),
+            "_rels/.rels": xml(
+              '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
+                '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/>' +
+                "</Relationships>",
+            ),
+            "word/document.xml": xml(
+              '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>Libris smoke docx</w:t></w:r></w:p></w:body></w:document>',
+            ),
+          };
+
+          const pptxFiles = {
+            "[Content_Types].xml": xml(
+              '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">' +
+                '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>' +
+                '<Default Extension="xml" ContentType="application/xml"/>' +
+                '<Override PartName="/ppt/presentation.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml"/>' +
+                '<Override PartName="/ppt/slides/slide1.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slide+xml"/>' +
+                '<Override PartName="/ppt/slideLayouts/slideLayout1.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slideLayout+xml"/>' +
+                '<Override PartName="/ppt/slideMasters/slideMaster1.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slideMaster+xml"/>' +
+                '<Override PartName="/ppt/theme/theme1.xml" ContentType="application/vnd.openxmlformats-officedocument.theme+xml"/>' +
+                "</Types>",
+            ),
+            "_rels/.rels": xml(
+              '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
+                '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="ppt/presentation.xml"/>' +
+                "</Relationships>",
+            ),
+            "ppt/_rels/presentation.xml.rels": xml(
+              '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
+                '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide1.xml"/>' +
+                '<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideMaster" Target="slideMasters/slideMaster1.xml"/>' +
+                "</Relationships>",
+            ),
+            "ppt/presentation.xml": xml(
+              '<p:presentation xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main">' +
+                '<p:sldMasterIdLst><p:sldMasterId id="2147483648" r:id="rId2"/></p:sldMasterIdLst>' +
+                '<p:sldIdLst><p:sldId id="256" r:id="rId1"/></p:sldIdLst>' +
+                '<p:sldSz cx="9144000" cy="6858000"/><p:notesSz cx="6858000" cy="9144000"/>' +
+                "</p:presentation>",
+            ),
+            "ppt/slides/_rels/slide1.xml.rels": xml(
+              '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
+                '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideLayout" Target="../slideLayouts/slideLayout1.xml"/>' +
+                "</Relationships>",
+            ),
+            "ppt/slides/slide1.xml": xml(
+              '<p:sld xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main">' +
+                '<p:cSld><p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/>' +
+                '<p:sp><p:nvSpPr><p:cNvPr id="2" name="Title"/><p:cNvSpPr><a:spLocks noGrp="1"/></p:cNvSpPr><p:nvPr><p:ph type="title"/></p:nvPr></p:nvSpPr>' +
+                '<p:spPr/><p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:t>Libris smoke pptx</a:t></a:r></a:p></p:txBody></p:sp>' +
+                "</p:spTree></p:cSld><p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr></p:sld>",
+            ),
+            "ppt/slideLayouts/_rels/slideLayout1.xml.rels": xml(
+              '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
+                '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideMaster" Target="../slideMasters/slideMaster1.xml"/>' +
+                "</Relationships>",
+            ),
+            "ppt/slideLayouts/slideLayout1.xml": xml(
+              '<p:sldLayout xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" type="title">' +
+                '<p:cSld name="Title"><p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/></p:spTree></p:cSld><p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr></p:sldLayout>',
+            ),
+            "ppt/slideMasters/_rels/slideMaster1.xml.rels": xml(
+              '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
+                '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideLayout" Target="../slideLayouts/slideLayout1.xml"/>' +
+                '<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/theme" Target="../theme/theme1.xml"/>' +
+                "</Relationships>",
+            ),
+            "ppt/slideMasters/slideMaster1.xml": xml(
+              '<p:sldMaster xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main">' +
+                '<p:cSld name="Master"><p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/></p:spTree></p:cSld>' +
+                '<p:clrMap bg1="lt1" tx1="dk1" bg2="lt2" tx2="dk2" accent1="accent1" accent2="accent2" accent3="accent3" accent4="accent4" accent5="accent5" accent6="accent6" hlink="hlink" folHlink="folHlink"/>' +
+                '<p:sldLayoutIdLst><p:sldLayoutId id="2147483649" r:id="rId1"/></p:sldLayoutIdLst>' +
+                "</p:sldMaster>",
+            ),
+            "ppt/theme/theme1.xml": xml(
+              '<a:theme xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" name="Office"><a:themeElements><a:clrScheme name="Office">' +
+                '<a:dk1><a:sysClr val="windowText" lastClr="000000"/></a:dk1><a:lt1><a:sysClr val="window" lastClr="FFFFFF"/></a:lt1>' +
+                '<a:dk2><a:srgbClr val="1F497D"/></a:dk2><a:lt2><a:srgbClr val="EEECE1"/></a:lt2>' +
+                '<a:accent1><a:srgbClr val="4F81BD"/></a:accent1><a:accent2><a:srgbClr val="C0504D"/></a:accent2>' +
+                '<a:accent3><a:srgbClr val="9BBB59"/></a:accent3><a:accent4><a:srgbClr val="8064A2"/></a:accent4>' +
+                '<a:accent5><a:srgbClr val="4BACC6"/></a:accent5><a:accent6><a:srgbClr val="F79646"/></a:accent6>' +
+                '<a:hlink><a:srgbClr val="0000FF"/></a:hlink><a:folHlink><a:srgbClr val="800080"/></a:folHlink>' +
+                "</a:clrScheme><a:fontScheme name=\"Office\"><a:majorFont><a:latin typeface=\"Calibri\"/></a:majorFont><a:minorFont><a:latin typeface=\"Calibri\"/></a:minorFont></a:fontScheme>" +
+                "<a:fmtScheme name=\"Office\"><a:fillStyleLst><a:solidFill><a:schemeClr val=\"phClr\"/></a:solidFill></a:fillStyleLst><a:lnStyleLst><a:ln w=\"9525\"><a:solidFill><a:schemeClr val=\"phClr\"/></a:solidFill></a:ln></a:lnStyleLst><a:effectStyleLst><a:effectStyle><a:effectLst/></a:effectStyle></a:effectStyleLst><a:bgFillStyleLst><a:solidFill><a:schemeClr val=\"phClr\"/></a:solidFill></a:bgFillStyleLst></a:fmtScheme>" +
+                "</a:themeElements></a:theme>",
+            ),
+          };
+
+          async function main() {
+            await writeZip(docx, docxFiles);
+            await writeZip(pptx, pptxFiles);
+            fs.writeFileSync(rtf, "{\\rtf1\\ansi Libris smoke rtf\\par}");
+            fs.writeFileSync(other, "this is plain text and must not be converted");
+
+            const serverLog = [];
+            const server = spawn("node", ["dist/index.js"], {
+              cwd: "/app",
+              stdio: ["ignore", "pipe", "pipe"],
+              env: process.env,
+            });
+            server.stdout.on("data", (chunk) => serverLog.push(chunk));
+            server.stderr.on("data", (chunk) => serverLog.push(chunk));
+            let healthBody = "";
+            const deadline = Date.now() + 30_000;
+            while (Date.now() < deadline) {
+              try {
+                const response = await fetch("http://127.0.0.1:" + (process.env.PORT || "3001") + "/health");
+                healthBody = await response.text();
+                if (response.ok) break;
+              } catch {
+                healthBody = "";
+              }
+              await new Promise((resolve) => setTimeout(resolve, 400));
+            }
+            server.kill("SIGTERM");
+            if (!healthBody.includes('"ok":true')) {
+              log("HEALTH_FAIL");
+              log(redact(Buffer.concat(serverLog).toString("utf8")).slice(-4000));
+              process.exit(2);
+            }
+            log("HEALTH " + healthBody.trim());
+
+            const convert = require("/app/dist/lib/convert.js");
+
+            async function toPdf(label, file) {
+              const output = await convert.officeFileToPdf(file, outDir);
+              const bytes = fs.readFileSync(output);
+              const header = bytes.subarray(0, 8).toString("utf8");
+              log(label + "_PDF_BYTES=" + bytes.length);
+              log(label + "_PDF_HEADER=" + header);
+              if (!header.startsWith("%PDF-")) {
+                log(label + " did not produce a PDF");
+                process.exit(3);
+              }
+              return bytes;
+            }
+
+            const docxPdf = await toPdf("DOCX", docx);
+            const pptxPdf = await toPdf("PPTX", pptx);
+            const rtfPdf = await toPdf("RTF", rtf);
+            const htmlPdf = await convert.htmlToPdf("<html><body><p>Libris smoke html</p></body></html>");
+            log("HTML_PDF_BYTES=" + htmlPdf.length);
+            log("HTML_PDF_HEADER=" + htmlPdf.subarray(0, 8).toString("utf8"));
+            if (!htmlPdf.subarray(0, 5).toString("utf8").startsWith("%PDF-")) process.exit(3);
+
+            const { extractPdfText } = require("/app/dist/lib/pdfText.js");
+            const pdfBytes = docxPdf.buffer.slice(docxPdf.byteOffset, docxPdf.byteOffset + docxPdf.byteLength);
+            const pdfText = await extractPdfText(pdfBytes);
+            log("PDF_TEXT_CHARS=" + pdfText.length);
+            log("PDF_TEXT_HAS_MARKER=" + pdfText.includes("Libris smoke docx"));
+
+            const { EXTRACTION_OPS } = require("/app/dist/lib/extraction/ops.js");
+            const docxBytes = fs.readFileSync(docx);
+            const docxText = await EXTRACTION_OPS.docxText(
+              docxBytes.buffer.slice(docxBytes.byteOffset, docxBytes.byteOffset + docxBytes.byteLength),
+            );
+            log("DOCX_TEXT_CHARS=" + docxText.length);
+            log("DOCX_TEXT_HAS_MARKER=" + docxText.includes("Libris smoke docx"));
+            if (!docxText.includes("Libris smoke docx")) process.exit(3);
+            if (!pdfText.includes("Libris smoke docx")) process.exit(3);
+
+            let refused = "converted";
+            try {
+              await convert.officeFileToPdf(other, outDir);
+            } catch (error) {
+              refused = error && error.kind ? String(error.kind) : error && error.name ? String(error.name) : "error";
+              log("DISALLOWED_MESSAGE=" + redact(error && error.message ? error.message : refused).slice(0, 240));
+            }
+            log("DISALLOWED_RESULT=" + refused);
+            if (lockedDown && refused === "converted") {
+              log("a disallowed upload was converted");
+              process.exit(4);
+            }
+
+            const names = fs.existsSync(path.join(proof, "child-env-names.txt"))
+              ? fs.readFileSync(path.join(proof, "child-env-names.txt"), "utf8")
+              : "";
+            const seen = new Set(names.split("\n").map((line) => line.trim()).filter((line) => line && line !== "---"));
+            const leaked = [...seen].filter((name) => FORBIDDEN.includes(name)).sort();
+            log("CHILD_ENV_NAMES=" + [...seen].sort().join(","));
+            log("CHILD_FORBIDDEN=" + (leaked.length === 0 ? "none" : leaked.join(",")));
+            log("PARENT_STILL_HAS_FILER=" + (typeof process.env.FILER_FUNCTION_KEY === "string"));
+            log("PARENT_STILL_HAS_SUPABASE=" + (typeof process.env.SUPABASE_SECRET_KEY === "string"));
+            if (lockedDown && leaked.length > 0) process.exit(6);
+            if (pptxPdf.length < 100 || rtfPdf.length < 100) process.exit(3);
+            log("SMOKE_OK");
+          }
+
+          main().catch((error) => {
+            log("SMOKE_ERROR " + redact(error && error.stack ? error.stack : error));
+            process.exit(1);
+          });
+          END_SMOKE
+          node << 'END_ENV'
+          const fs = require("fs");
+          const pad = (name) => name + "-" + "x".repeat(48);
+          const lines = {
+            DOCUMENT_LIFECYCLE_GUARD: "off",
+            WORKERS_MODE: "none",
+            PORT: "3001",
+            SUPABASE_URL: "https://smoke.supabase.test",
+            SUPABASE_PUBLISHABLE_KEY: pad("sb-publishable"),
+            SUPABASE_SECRET_KEY: pad("sb-secret"),
+            FRONTEND_URL: "https://smoke.example.test",
+            API_PUBLIC_URL: "https://api.smoke.example.test",
+            USER_API_KEYS_ENCRYPTION_SECRET: pad("user-api-keys"),
+            AUTH_HANDOFF_ENCRYPTION_SECRET: pad("auth-handoff"),
+            DOWNLOAD_SIGNING_SECRET: pad("download-signing"),
+            R2_SECRET_ACCESS_KEY: pad("r2-secret"),
+            R2_ACCESS_KEY_ID: pad("r2-access"),
+            R2_ACCOUNT_ID: "smoke-account",
+            R2_BUCKET: "smoke-bucket",
+            EXA_API_KEY: pad("exa"),
+            FILER_BASE_URL: "https://filer.smoke.example.test",
+            FILER_FUNCTION_KEY: pad("filer-function"),
+            MATTER_SYNC_ORG_ID: "00000000-0000-4000-8000-000000000001",
+            MICROSOFT_OAUTH_CLIENT_ID: pad("ms-client"),
+            MICROSOFT_OAUTH_CLIENT_SECRET: pad("ms-secret"),
+            MICROSOFT_OAUTH_TENANT_ID: pad("ms-tenant"),
+            SMOKE_PROOF_DIR: "/proof",
+          };
+          fs.writeFileSync("/tmp/smoke.env", Object.entries(lines).map(([key, value]) => key + "=" + value).join("\n") + "\n", { mode: 0o600 });
+          console.log("placeholder_keys", Object.keys(lines).length);
+          END_ENV
+
+      - name: Smoke test as the image default user
+        run: docker run --rm --env-file /tmp/smoke.env -v /tmp/proof:/proof mike-backend-ci node /proof/container-smoke.cjs
+
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: container-smoke
+          path: /tmp/proof/smoke.log
+          if-no-files-found: ignore

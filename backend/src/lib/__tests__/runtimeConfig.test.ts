@@ -1,4 +1,7 @@
-import { describe, expect, it } from "vitest";
+import { afterAll, describe, expect, it } from "vitest";
+import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import {
   diagnosticErrorTags,
   diagnosticEvent,
@@ -8,6 +11,7 @@ import {
   filerConfiguration,
   uploadConversionTimeoutMs,
   uploadJobWallClockMs,
+  extractionLauncherWarnings,
   uploadProcessingConfiguration,
   storagePublicEndpointWarnings,
   uploadSessionRateLimitConfiguration,
@@ -348,5 +352,79 @@ describe("storagePublicEndpointWarnings", () => {
     ["https://mike.firm.example", "https://mike.firm.example"],
   ])("is quiet for FRONTEND_URL %s with public storage %s", (frontend, endpoint) => {
     expect(at(frontend, endpoint)).toEqual([]);
+  });
+});
+
+describe("extractionLauncherWarnings", () => {
+  const empty = mkdtempSync(path.join(tmpdir(), "mike-path-empty-"));
+  const withLauncher = mkdtempSync(path.join(tmpdir(), "mike-path-prlimit-"));
+  writeFileSync(path.join(withLauncher, "prlimit"), "#!/bin/sh\n");
+  chmodSync(path.join(withLauncher, "prlimit"), 0o755);
+  afterAll(() => {
+    rmSync(empty, { recursive: true, force: true });
+    rmSync(withLauncher, { recursive: true, force: true });
+  });
+  const env = (PATH: string, isolation = "on") =>
+    ({ PATH, EXTRACTION_ISOLATION: isolation }) as NodeJS.ProcessEnv;
+
+  it("warns once on Linux when prlimit is not on PATH", () => {
+    const warnings = extractionLauncherWarnings(env(empty), "linux", 1000);
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toMatch(/prlimit.*util-linux/s);
+  });
+
+  it("is quiet when an executable prlimit is on PATH", () => {
+    expect(extractionLauncherWarnings(env(`${empty}${path.delimiter}${withLauncher}`), "linux", 1000)).toEqual([]);
+  });
+
+  it("is quiet off Linux, where the parser is not launched through prlimit", () => {
+    expect(extractionLauncherWarnings(env(empty), "darwin", 1000)).toEqual([]);
+  });
+
+  it("is quiet when parser isolation is off", () => {
+    expect(extractionLauncherWarnings(env(empty, "off"), "linux", 0)).toEqual([]);
+  });
+
+  describe("the parser's own user", () => {
+    const onPath = `${empty}${path.delimiter}${withLauncher}`;
+    const withUser = (id: string) => ({ ...env(onPath), EXTRACTION_USER_ID: id }) as NodeJS.ProcessEnv;
+
+    it("warns when the backend runs as root and the parser would too", () => {
+      const warnings = extractionLauncherWarnings(env(onPath), "linux", 0);
+      expect(warnings).toEqual([expect.stringMatching(/runs as root.*EXTRACTION_USER_ID/s)]);
+    });
+
+    it("is quiet when a root backend starts the parser as another user", () => {
+      expect(extractionLauncherWarnings(withUser("10001"), "linux", 0)).toEqual([]);
+    });
+
+    it("treats an id too large for the operating system as no parser user", () => {
+      expect(extractionLauncherWarnings(withUser("2147483647"), "linux", 0)).toEqual([]);
+      expect(extractionLauncherWarnings(withUser("4294967296"), "linux", 0)).toEqual(
+        extractionLauncherWarnings(withUser("not-a-number"), "linux", 0),
+      );
+      expect(extractionLauncherWarnings(withUser("4294967296"), "linux", 0)).not.toEqual([]);
+    });
+
+    it("warns that extraction will fail when a backend that is not root is given a parser user", () => {
+      const warnings = extractionLauncherWarnings(withUser("10001"), "linux", 1000);
+      expect(warnings).toEqual([expect.stringMatching(/only a backend running as root.*will fail/s)]);
+    });
+
+    it.each(["0", "root", "-5", "10001x"])("rejects %s as the parser user", (id) => {
+      const warnings = extractionLauncherWarnings(withUser(id), "linux", 0);
+      expect(warnings).toEqual([expect.stringMatching(/must be the numeric id of a user other than root/)]);
+    });
+
+    it("warns when a LibreOffice jail is named but cannot be used", () => {
+      const jailed = (id?: string) => ({ ...env(onPath), SOFFICE_JAIL_DIR: "/opt/jail", ...(id ? { EXTRACTION_USER_ID: id } : {}) }) as NodeJS.ProcessEnv;
+      expect(extractionLauncherWarnings(jailed("10001"), "linux", 0)).toEqual([]);
+      expect(extractionLauncherWarnings(jailed(), "linux", 1000)).toEqual([expect.stringMatching(/SOFFICE_JAIL_DIR is set/)]);
+      expect(extractionLauncherWarnings(jailed(), "darwin", 501)).toEqual([]);
+    });
+
+    it("is quiet on Windows, where processes have no user ids", () => {
+      expect(extractionLauncherWarnings(env(empty), "win32", null)).toEqual([]);
+    });
   });
 });
