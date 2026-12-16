@@ -17,7 +17,10 @@ export { EXTRACTION_MAX_BYTES, ExtractionBusyError, ExtractionLimitError } from 
 export { ExtractionParseError } from "./failure";
 
 type Result<K extends ExtractionOp> = Awaited<ReturnType<ExtractionOps[K]>>;
-export type ExtractInSlot = <K extends ExtractionOp>(op: K, bytes: ArrayBuffer, options?: { fileType?: string }) => Promise<Result<K>>;
+/** `timeoutMs` replaces the default parse deadline; `maxExpandedBytes` is the
+ * archive budget of the ops that take one. */
+export type ExtractOptions = { fileType?: string; timeoutMs?: number; maxExpandedBytes?: number };
+export type ExtractInSlot = <K extends ExtractionOp>(op: K, bytes: ArrayBuffer, options?: ExtractOptions) => Promise<Result<K>>;
 type Reply = { ok: true; result: unknown } | ({ ok: false; limited: boolean } & ExtractionFailureWire);
 
 /** Hard OS memory boundary on Linux, including native buffers. Fail closed if
@@ -141,6 +144,14 @@ function launchParser(command: string, args: string[], scratch: string, userId: 
   return p;
 }
 
+// Server-log text for the operator (never sent to a client).
+const PARSER_UNAVAILABLE_MESSAGE =
+  "The document parser process could not be started, so text extraction " +
+  "and DOCX validation fail. On Linux it is launched through prlimit " +
+  "(util-linux) to enforce its memory limit; install util-linux (the " +
+  "backend Docker image and backend/nixpacks.toml include it, see " +
+  "docs/deployment.md). No restart is needed once it is on PATH.";
+
 /** The op that reads the PDF of a file only LibreOffice can open, if this is one. */
 function legacyConversion(op: ExtractionOp, fileType: string): { op: ExtractionOp } | null {
   const type = fileType.toLowerCase();
@@ -149,12 +160,12 @@ function legacyConversion(op: ExtractionOp, fileType: string): { op: ExtractionO
   return legacy && (op === "documentText" || op === "documentMarkdown") ? { op } : null;
 }
 
-async function extractInChild<K extends ExtractionOp>(op: K, bytes: ArrayBuffer, options: { fileType?: string; deadlineAt?: number } = {}): Promise<Result<K>> {
+async function extractInChild<K extends ExtractionOp>(op: K, bytes: ArrayBuffer, options: ExtractOptions & { deadlineAt?: number } = {}): Promise<Result<K>> {
   if (bytes.byteLength > EXTRACTION_MAX_BYTES) throw new ExtractionLimitError("source exceeds 150 MB");
   if (process.env.EXTRACTION_ISOLATION === "off") {
     const { EXTRACTION_OPS } = await import("./ops.js");
     try {
-      return await EXTRACTION_OPS[op](bytes, options.fileType ?? "") as Result<K>;
+      return await EXTRACTION_OPS[op](bytes, options.fileType ?? "", options.maxExpandedBytes) as Result<K>;
     } catch (error) {
       // Classified as the isolated path is, so callers treat both alike.
       throw error instanceof ExtractionLimitError ? error : asExtractionFailure(error);
@@ -195,7 +206,7 @@ async function extractInChild<K extends ExtractionOp>(op: K, bytes: ArrayBuffer,
     const timeout = setTimeout(() => {
       failure = new ExtractionLimitError("parser deadline exceeded");
       retire(p);
-    }, options.deadlineAt === undefined ? extractionTimeoutMs() : Math.max(1, options.deadlineAt - Date.now()));
+    }, options.deadlineAt === undefined ? options.timeoutMs ?? extractionTimeoutMs() : Math.max(1, options.deadlineAt - Date.now()));
     const onDiagnostics = (chunk: Buffer) => {
       diagnostics = (diagnostics + chunk.toString()).slice(-8192);
     };
@@ -217,7 +228,11 @@ async function extractInChild<K extends ExtractionOp>(op: K, bytes: ArrayBuffer,
       reference(p, false);
       resolve(reply.result as Result<K>);
     };
-    const onError = (error: Error) => { failure = error; retire(p); };
+    // Before "spawn" the launcher itself failed; its errno stays on the cause.
+    const onError = (error: Error) => {
+      failure = p.started ? error : new AppError("extraction.parser_unavailable", PARSER_UNAVAILABLE_MESSAGE, { cause: error });
+      retire(p);
+    };
     const onClose = (_code: number | null, signal: NodeJS.Signals | null) => {
       cleanup();
       void p.closed.then(() => {
@@ -229,7 +244,7 @@ async function extractInChild<K extends ExtractionOp>(op: K, bytes: ArrayBuffer,
         } else reject(failure ?? new AppError("extraction.process_exited", "extraction process exited without a result"));
       }, reject);
     };
-    const send = () => child.send({ op, bytes, fileType: options.fileType ?? "" }, (error) => {
+    const send = () => child.send({ op, bytes, fileType: options.fileType ?? "", maxExpandedBytes: options.maxExpandedBytes }, (error) => {
       if (error && !reply && !failure) onError(error);
     });
     child.stderr?.on("data", onDiagnostics);
@@ -286,7 +301,7 @@ export function withExtractionSlot<T>(
   return parserAdmission(options, () => work(extractInChild));
 }
 
-function queuedExtraction<K extends ExtractionOp>(op: K, bytes: ArrayBuffer, options?: { fileType?: string }): Promise<Result<K>> {
+function queuedExtraction<K extends ExtractionOp>(op: K, bytes: ArrayBuffer, options?: ExtractOptions): Promise<Result<K>> {
   return withExtractionSlot<Result<K>>({ interactive: true }, (extract) => extract(op, bytes, options));
 }
 
@@ -313,7 +328,7 @@ export function withExtractionRequest<T>(work: (extract: ExtractInSlot) => Promi
 export function runIsolatedExtraction<K extends ExtractionOp>(
   op: K,
   loadSource: () => Promise<ArrayBuffer | null>,
-  options: { fileType?: string } = {},
+  options: ExtractOptions = {},
 ): Promise<Result<K>> {
   return withExtractionRequest<Result<K>>(async (extract): Promise<Result<K>> => {
     const source = await loadSource();

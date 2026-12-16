@@ -363,11 +363,12 @@ needed beyond #721's `20261027_01_document_text_failed_jobs.sql`.
 
 ### The parser's own user, and LibreOffice
 
-The parser and LibreOffice open files from users. On Linux a process can read
-the environment of any process running as the same user from
-`/proc/<pid>/environ`. `EXTRACTION_USER_ID` names the numeric user (and group)
-id the parser and LibreOffice run as instead. Only a backend running as root
-can start a process as another user.
+The parser and LibreOffice open files from users, the web and Google Drive.
+On Linux a process can read the environment of any process running as the same
+user from `/proc/<pid>/environ`. `EXTRACTION_USER_ID` names the numeric user
+(and group) id the parser and LibreOffice run as instead. Only a backend
+running as root can start a process as another user. Drive PDF and DOCX files
+use this parser rather than a second child of their own.
 
 This fork's backend image runs as the non-root `node` user (uid 1000). It
 creates `mike-parser` (uid 10001) and builds `/opt/mike-soffice-jail`, and it
