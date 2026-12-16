@@ -210,6 +210,7 @@ describe("backend-managed auth cookies", () => {
       pendingEmail: "new@example.com",
       createdWithGoogle: true,
       microsoftConnected: false,
+      passwordPending: false,
     });
   });
 });

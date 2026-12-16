@@ -408,7 +408,7 @@ describe("extractionLauncherWarnings", () => {
 
     it("warns that extraction will fail when a backend that is not root is given a parser user", () => {
       const warnings = extractionLauncherWarnings(withUser("10001"), "linux", 1000);
-      expect(warnings).toEqual([expect.stringMatching(/only a backend running as root.*will fail/s)]);
+      expect(warnings).toEqual([expect.stringMatching(/neither root nor has the backend image's helper.*will fail/s)]);
     });
 
     it.each(["0", "root", "-5", "10001x"])("rejects %s as the parser user", (id) => {

@@ -160,19 +160,25 @@ jobs:
             log("WRITE_OK " + dir);
           }
 
+          const { spawnSync } = require("node:child_process");
           const convertSource = fs.readFileSync("/app/dist/lib/convert.js", "utf8");
           const lockedDown = convertSource.includes("sofficeEnvironment");
           const uid = typeof process.getuid === "function" ? process.getuid() : null;
+          const identity = spawnSync("id", [], { encoding: "utf8" });
+          const officeVersion = spawnSync("dpkg-query", ["-W", "-f", "${Version}", "libreoffice-core"], { encoding: "utf8" });
           log("UID=" + uid);
+          log("ID=" + (identity.stdout || "").trim());
+          log("LIBREOFFICE_CORE=" + (officeVersion.stdout || officeVersion.stderr || "").trim());
           log("LOCKDOWN=" + lockedDown);
-          if (lockedDown && uid !== 1000) {
-            log("expected the image default user 1000");
+          if (lockedDown && uid !== 10002) {
+            log("expected the image default user 10002");
             process.exit(5);
           }
+          const home = process.env.HOME || "/var/tmp";
           assertWrite(os.tmpdir());
           assertWrite("/tmp");
-          assertWrite(process.env.HOME || "/home/node");
-          assertWrite(path.join(process.env.HOME || "/home/node", ".cache", "mike-smoke"));
+          assertWrite(home);
+          assertWrite(path.join(home, ".cache", "mike-smoke"));
           const profile = fs.mkdtempSync(path.join(os.tmpdir(), "lo-profile-"));
           fs.writeFileSync(path.join(profile, "registrymodifications.xcu"), "<x/>");
           log("WRITE_OK " + profile);
@@ -396,9 +402,20 @@ jobs:
             const leaked = [...seen].filter((name) => FORBIDDEN.includes(name)).sort();
             log("CHILD_ENV_NAMES=" + [...seen].sort().join(","));
             log("CHILD_FORBIDDEN=" + (leaked.length === 0 ? "none" : leaked.join(",")));
+            // The setuid helper ignores SOFFICE_BINARY_PATH, so the wrapper
+            // above is not on the jailed path. The environment LibreOffice is
+            // actually given is sofficeEnvironment; it must not carry secrets.
+            const childEnv = convert.sofficeEnvironment("/var/tmp/mike-soffice-proof", process.env);
+            const envLeaked = FORBIDDEN.filter((name) => {
+              const value = process.env[name];
+              if (!value) return false;
+              return Object.entries(childEnv).some(([key, entry]) => key === name || (typeof entry === "string" && entry.includes(value)));
+            });
+            log("SOFFICE_ENV_KEYS=" + Object.keys(childEnv).sort().join(","));
+            log("SOFFICE_ENV_FORBIDDEN=" + (envLeaked.length === 0 ? "none" : envLeaked.join(",")));
             log("PARENT_STILL_HAS_FILER=" + (typeof process.env.FILER_FUNCTION_KEY === "string"));
             log("PARENT_STILL_HAS_SUPABASE=" + (typeof process.env.SUPABASE_SECRET_KEY === "string"));
-            if (lockedDown && leaked.length > 0) process.exit(6);
+            if (lockedDown && (leaked.length > 0 || envLeaked.length > 0)) process.exit(6);
             if (pptxPdf.length < 100 || rtfPdf.length < 100) process.exit(3);
             log("SMOKE_OK");
           }

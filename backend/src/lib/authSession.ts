@@ -155,6 +155,8 @@ export interface PublicAuthUser {
   pendingEmail: string | null;
   createdWithGoogle: boolean;
   microsoftConnected: boolean;
+  /** Signed up by email and has not chosen a password yet. */
+  passwordPending: boolean;
 }
 
 export function publicAuthUser(
@@ -167,5 +169,7 @@ export function publicAuthUser(
     pendingEmail: user.new_email ?? null,
     createdWithGoogle: user.app_metadata?.provider === "google",
     microsoftConnected: extras?.microsoftConnected === true,
+    // Only steers the user's own screens; nothing is authorized by it.
+    passwordPending: user.user_metadata?.password_pending === true,
   };
 }

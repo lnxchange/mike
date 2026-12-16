@@ -132,15 +132,21 @@ describe("runIsolatedExtraction", () => {
     // switch are checked in the backend image; here the parser
     // starts as this user with the options the backend chose.
     vi.stubEnv("EXTRACTION_USER_ID", "10001");
+    vi.spyOn(process, "getuid").mockReturnValue(0);
     vi.mocked(chown).mockResolvedValueOnce();
     const actual = await vi.importActual<typeof import("node:child_process")>("node:child_process");
-    vi.mocked(spawn).mockImplementationOnce(((command: string, args: string[], { uid: _uid, gid: _gid, ...options }: object & { uid?: number; gid?: number }) =>
-      actual.spawn(command, args, options)) as unknown as typeof spawn);
+    // This process is not root, so the real user switch cannot happen here.
+    // Drop uid/gid on every spawn this test makes, including the cleanup `rm`
+    // that removes the parser user's workspace.
+    vi.mocked(spawn).mockImplementation(((command: string, args: string[], options: object & { uid?: number; gid?: number }) => {
+      const { uid: _uid, gid: _gid, ...rest } = options ?? {};
+      return actual.spawn(command, args, rest);
+    }) as unknown as typeof spawn);
     await expect(runIsolatedExtraction("pdfForModel", async () => onePagePdf())).resolves.toContain("24CV-1234");
-    const options = vi.mocked(spawn).mock.calls.at(-1)?.[2];
+    const options = vi.mocked(spawn).mock.calls.find(([command]) => command === "prlimit")?.[2];
     expect(options).toMatchObject({ uid: 10001, gid: 10001 });
     expect(options?.env?.HOME).toBe(options?.env?.TMPDIR);
-    expect(chown).toHaveBeenCalledWith(options?.env?.TMPDIR, 10001, 10001);
+    expect(chown).toHaveBeenCalledWith(options?.env?.TMPDIR, -1, 10001);
     expect(options?.env).not.toHaveProperty("SUPABASE_SECRET_KEY");
     expect(options?.env).not.toHaveProperty("USER_API_KEYS_ENCRYPTION_SECRET");
     expect(options?.env).not.toHaveProperty("ANTHROPIC_API_KEY");
@@ -148,6 +154,7 @@ describe("runIsolatedExtraction", () => {
 
   it.skipIf(process.platform === "win32")("removes the scratch directory when the parser cannot be given it", async () => {
     vi.stubEnv("EXTRACTION_USER_ID", "10001");
+    vi.spyOn(process, "getuid").mockReturnValue(0);
     const scratchDirectories = () => readdirSync(tmpdir()).filter((name) => name.startsWith("mike-extraction-")).sort();
     const before = scratchDirectories();
     vi.mocked(chown).mockRejectedValueOnce(Object.assign(new Error("EPERM"), { code: "EPERM" }));
@@ -181,6 +188,13 @@ describe("runIsolatedExtraction", () => {
       vi.mocked(convert.docxToPdf).mockRejectedValueOnce(new convert.ConversionError("conversion.failed", "failed"));
       const failure = await runIsolatedExtraction("legacyOfficeText", legacy).catch((error: unknown) => error);
       expect(diagnosticErrorTags(failure)).toMatchObject({ error_kind: "conversion.failed" });
+
+      // A jail the backend cannot use fails the extraction; the parser is
+      // not asked to convert the file outside it.
+      vi.mocked(convert.sofficeJail).mockRejectedValueOnce(new convert.ConversionError("conversion.unavailable", "no jail"));
+      const refused = await runIsolatedExtraction("legacyOfficeText", legacy).catch((error: unknown) => error);
+      expect(diagnosticErrorTags(refused)).toMatchObject({ error_kind: "conversion.unavailable" });
+      expect(convert.docxToPdf).toHaveBeenCalledTimes(5);
     } finally {
       const actual = await vi.importActual<typeof import("../../convert")>("../../convert");
       vi.mocked(convert.sofficeJail).mockImplementation(actual.sofficeJail);

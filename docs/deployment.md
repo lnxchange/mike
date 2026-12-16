@@ -365,38 +365,52 @@ needed beyond #721's `20261027_01_document_text_failed_jobs.sql`.
 
 The parser and LibreOffice open files from users. On Linux a process can read
 the environment of any process running as the same user from
-`/proc/<pid>/environ`. `EXTRACTION_USER_ID` names the numeric user (and group)
-id the parser and LibreOffice run as instead. Only a backend running as root
-can start a process as another user.
+`/proc/<pid>/environ`. The backend image therefore runs the server as
+`mike-backend` (uid 10002) and the parser and LibreOffice as `mike-parser`
+(uid 10001). `EXTRACTION_USER_ID=10001` and `MIKE_PARSER_HELPER` are set in
+the image. The helper is setuid `root:mike-backend` (`/usr/local/libexec/mike-as-parser`,
+mode 4750). It switches to uid 10001, drops privileges, and, for LibreOffice,
+`chroot`s into `/opt/mike-soffice-jail` before exec. The server process itself
+is not root and does not call `chroot`.
 
-This fork's backend image runs as the non-root `node` user (uid 1000). It
-creates `mike-parser` (uid 10001) and builds `/opt/mike-soffice-jail`, and it
-leaves `EXTRACTION_USER_ID` and `SOFFICE_JAIL_DIR` unset. Setting either on
-that user makes extraction fail, or logs a startup warning, because the
-process cannot switch user or call `chroot`. LibreOffice still starts with an
-environment built from a short allowlist (no Supabase service-role key, no
-API-key encryption secret, no provider API keys), a throwaway profile that
-refuses linked content, macros and HTTP(S), and a scratch directory that is
-removed afterwards. The parser child is built the same way. That copy never
-replaces the backend process environment, so the filer, Microsoft, R2 and
-Supabase variables stay available to the server. A file that is
-not Word, PowerPoint or RTF is not given to LibreOffice.
+LibreOffice inside the jail is started by `mike-soffice`, which applies a
+Landlock ruleset (including `LANDLOCK_ACCESS_FS_TRUNCATE`) and a seccomp
+filter that denies non-`AF_UNIX` sockets and `io_uring`. The launcher refuses
+to run if the kernel cannot enforce that ruleset (exit 125). The backend
+treats that, a missing helper, or a jail it was given and cannot use as
+`conversion.unavailable`. It does not fall back to an unconfined LibreOffice.
+The image's LibreOffice is Debian 13's `libreoffice-core` at or after
+`4:25.2.3-2+deb13u7` (DSA-6512-1, CVE-2026-63278). Device nodes in the jail
+(`/dev/null`, `/dev/urandom`) are created at image build: the Railway runtime
+for service `mike` does not grant `CAP_MKNOD`.
+
+The helper needs a runtime without `no-new-privileges`, a root filesystem
+that is not `nosuid`, and `CAP_SETUID`, `CAP_SETGID` and `CAP_SYS_CHROOT` in
+the bounding set so the setuid bit can raise them. A probed Railway runtime
+(kernel `6.18.5+deb13-cloud-amd64`, pid 1 uid 1000, `NoNewPrivs` 0, bounding
+set including those three capabilities, overlay not `nosuid`) meets that.
+`mike-backend` must keep supplementary group `mike-parser` (10001); the image
+sets `USER 10002` without an explicit group so Docker keeps it. If a runtime
+drops that group, scratch directories cannot be shared and conversion fails
+closed.
+
+LibreOffice still starts with an environment built from a short allowlist
+(no Supabase service-role key, no API-key encryption secret, no provider API
+keys), a throwaway profile that refuses linked content, macros and HTTP(S),
+and a scratch directory that is removed afterwards. The parser child is built
+the same way. That copy never replaces the backend process environment, so
+the filer, Microsoft, R2 and Supabase variables stay available to the server.
+A file that is not Word, PowerPoint or RTF is not given to LibreOffice.
 
 The Railway service `mike` builds this Dockerfile with the repository root as
-its build context, and it has no custom start command, so `USER node` and
-`CMD` apply on deploy. `EXTRACTION_USER_ID` and `SOFFICE_JAIL_DIR` are unset
-there. `backend/nixpacks.toml` is not the builder for that service.
-
-To confine LibreOffice and run the parser as `mike-parser`, start the
-container as root and set `EXTRACTION_USER_ID=10001` and
-`SOFFICE_JAIL_DIR=/opt/mike-soffice-jail`. The host must permit `chroot`
-(`CAP_SYS_CHROOT`, a Docker default). Without it the backend logs a warning
-on the first conversion and runs LibreOffice unconfined, still without the
-backend's credentials in its environment.
+its build context, and it has no custom start command, so `USER 10002` and
+`CMD` apply on deploy. Do not set `user: "0"` or unset `SOFFICE_JAIL_DIR`.
+`backend/nixpacks.toml` is not the builder for that service.
 
 The backend and worker log a warning at startup when the parser would run as
-root, when `EXTRACTION_USER_ID` is not a numeric id other than 0, and when it
-is set but the backend is not root.
+root, when the backend runs as root or as the parser user, when
+`EXTRACTION_USER_ID` is not a numeric id other than 0, and when the helper
+cannot switch user.
 
 ## Environment
 

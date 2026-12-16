@@ -25,7 +25,9 @@ e2e/.auth/
 
 # Local Supabase scaffold. Keep the shared project configuration reproducible,
 # while excluding CLI state and other generated local files.
-/supabase/
+/supabase/*
+!/supabase/gateway.conf
+!/supabase/verify_backoff.js
 backend/supabase/*
 !backend/supabase/config.toml
 
