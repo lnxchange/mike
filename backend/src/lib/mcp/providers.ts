@@ -18,11 +18,30 @@ export type McpOAuthProviderQuirks = {
     /** Human name used in operator-facing messages. */
     displayName: string;
     /**
-     * Hostname match for this provider's MCP servers. Receives a normalized
-     * hostname: lowercased, with any trailing dot (the fully-qualified DNS
-     * form `example.com.`) already stripped.
+     * The provider's own MCP server hostnames, matched exactly (lowercased,
+     * without a trailing dot). Never a domain suffix: other tenants can host
+     * content under the same zone (for example Cloud Storage buckets at
+     * `<bucket>.storage.googleapis.com`), and a match attaches the operator's
+     * OAuth client to the connector.
      */
-    matches: (hostname: string) => boolean;
+    hosts: readonly string[];
+    /**
+     * Domain whose URLs get this provider's {@link endpointHint}, so a
+     * mistyped URL on the provider's domain still gets pointed at the real
+     * endpoint. Only text hints use it; credentials follow {@link hosts}.
+     */
+    hintDomain: string;
+    /**
+     * The authorization server the operator's OAuth client belongs to. A
+     * connector's discovery must name exactly these before that client is
+     * presented anywhere, so the client secret only ever reaches this
+     * provider's token endpoint.
+     */
+    authorizationServer: {
+        issuer: string;
+        authorizationEndpoint: string;
+        tokenEndpoint: string;
+    };
     /**
      * Environment-variable prefix for a pre-configured OAuth client
      * (`<prefix>_CLIENT_ID`, `<prefix>_CLIENT_SECRET`, `<prefix>_SCOPE`).
@@ -57,9 +76,20 @@ const PROVIDERS: McpOAuthProviderQuirks[] = [
     {
         id: "google",
         displayName: "Google",
-        matches: (hostname) =>
-            hostname === "googleapis.com" ||
-            hostname.endsWith(".googleapis.com"),
+        hosts: [
+            "drivemcp.googleapis.com",
+            "gmailmcp.googleapis.com",
+            "calendarmcp.googleapis.com",
+            "chatmcp.googleapis.com",
+            "bigquery.googleapis.com",
+        ],
+        hintDomain: "googleapis.com",
+        authorizationServer: {
+            issuer: "https://accounts.google.com",
+            authorizationEndpoint:
+                "https://accounts.google.com/o/oauth2/v2/auth",
+            tokenEndpoint: "https://oauth2.googleapis.com/token",
+        },
         envPrefix: "GOOGLE_MCP_OAUTH",
         requiresClientSecret: true,
         // Google only returns a refresh token when the request opts into
@@ -89,13 +119,15 @@ const PROVIDERS: McpOAuthProviderQuirks[] = [
     {
         id: "slack",
         displayName: "Slack",
-        // Slack's hosted MCP server lives on mcp.slack.com, but its OAuth
-        // authorization/token endpoints live on slack.com — and users who
-        // guess the endpoint often try a slack.com path. Matching the whole
-        // slack.com zone keeps every such connector under this provider's
-        // env vars and error hints.
-        matches: (hostname) =>
-            hostname === "slack.com" || hostname.endsWith(".slack.com"),
+        // Slack's hosted MCP server lives on mcp.slack.com and is its own
+        // issuer, but its authorization and token endpoints live on slack.com.
+        hosts: ["mcp.slack.com"],
+        hintDomain: "slack.com",
+        authorizationServer: {
+            issuer: "https://mcp.slack.com",
+            authorizationEndpoint: "https://slack.com/oauth/v2_user/authorize",
+            tokenEndpoint: "https://slack.com/api/oauth.v2.user.access",
+        },
         envPrefix: "SLACK_MCP_OAUTH",
         requiresClientSecret: true,
         // No extra authorization parameters: unlike classic Slack OAuth
@@ -122,26 +154,55 @@ const PROVIDERS: McpOAuthProviderQuirks[] = [
     },
 ];
 
-/**
- * Normalizes a hostname for provider matching: lowercase, and without the
- * trailing "." of the fully-qualified, absolute DNS form (`googleapis.com.`
- * names the same host as `googleapis.com`; `URL` preserves that dot, and an
- * unstripped absolute form would silently skip every provider quirk).
- */
-function normalizedHostname(serverUrl: string | URL): string | null {
-    try {
-        const url =
-            serverUrl instanceof URL ? serverUrl : new URL(serverUrl);
-        return url.hostname.toLowerCase().replace(/\.$/, "");
-    } catch {
-        return null;
+export class McpOAuthProviders {
+    static readonly all: readonly McpOAuthProviderQuirks[] = PROVIDERS;
+
+    /** Provider whose operator OAuth client may be offered to this server. */
+    static forServer(serverUrl: string | URL): McpOAuthProviderQuirks | null {
+        const hostname = McpOAuthProviders.hostname(serverUrl);
+        if (!hostname) return null;
+        return (
+            McpOAuthProviders.all.find((provider) =>
+                provider.hosts.includes(hostname),
+            ) ?? null
+        );
+    }
+
+    /** Provider whose endpoint hints apply to a URL on its domain. */
+    static forEndpointHint(
+        serverUrl: string | URL,
+    ): McpOAuthProviderQuirks | null {
+        const hostname = McpOAuthProviders.hostname(serverUrl);
+        if (!hostname) return null;
+        return (
+            McpOAuthProviders.all.find(
+                (provider) =>
+                    hostname === provider.hintDomain ||
+                    hostname.endsWith(`.${provider.hintDomain}`),
+            ) ?? null
+        );
+    }
+
+    private static hostname(serverUrl: string | URL): string | null {
+        try {
+            const url =
+                serverUrl instanceof URL ? serverUrl : new URL(serverUrl);
+            return url.hostname.toLowerCase().replace(/\.$/, "");
+        } catch {
+            return null;
+        }
     }
 }
 
 export function mcpOAuthProviderFor(
     serverUrl: string | URL,
 ): McpOAuthProviderQuirks | null {
-    const hostname = normalizedHostname(serverUrl);
-    if (!hostname) return null;
-    return PROVIDERS.find((provider) => provider.matches(hostname)) ?? null;
+    return McpOAuthProviders.forServer(serverUrl);
+}
+
+/** The provider whose endpoint hints apply to a URL on its domain. */
+export function mcpEndpointHintProviderFor(
+    serverUrl: string | URL,
+): McpOAuthProviderQuirks | null {
+    return McpOAuthProviders.forEndpointHint(serverUrl);
 }
