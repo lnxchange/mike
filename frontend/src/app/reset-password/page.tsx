@@ -51,6 +51,7 @@ function ResetPasswordContent() {
     const [confirmPassword, setConfirmPassword] = useState("");
     const [loading, setLoading] = useState(false);
     const [success, setSuccess] = useState(false);
+    const [sessionsRevoked, setSessionsRevoked] = useState(true);
     const [error, setError] = useState<string | null>(null);
     const [failure, setFailure] = useState<UserFacingError | null>(null);
     const preview =
@@ -124,7 +125,8 @@ function ResetPasswordContent() {
 
         setLoading(true);
         try {
-            await updateAuthPassword(password, true);
+            const result = await updateAuthPassword(password, true);
+            setSessionsRevoked(result?.sessionsRevoked !== false);
             setSuccess(true);
         } catch (caught) {
             const described = describeError(caught, {
@@ -171,6 +173,17 @@ function ResetPasswordContent() {
                                 Your password has been changed. Log in again
                                 with your new password.
                             </p>
+                            {!sessionsRevoked && (
+                                <p
+                                    role="status"
+                                    className="mt-3 text-sm leading-relaxed text-gray-600"
+                                >
+                                    We could not sign out your other devices,
+                                    so they may still be signed in. If someone
+                                    else may have access to your account, reset
+                                    your password again in a few minutes.
+                                </p>
+                            )}
                             <Link
                                 href="/login"
                                 className={pillButtonUIClassName({

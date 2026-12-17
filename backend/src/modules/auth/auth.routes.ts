@@ -19,6 +19,7 @@ import { ssoConfiguration, ssoDomainSchema } from "../../lib/ssoConfig";
 import {
   sendInternalError,
   sendUpstreamUnavailable,
+  UPSTREAM_UNAVAILABLE_CODE,
 } from "../../lib/httpError";
 import { isAuthUpstreamFailure } from "../../lib/authUpstream";
 import { AppError } from "../../lib/appError";
@@ -57,7 +58,6 @@ import {
   passwordSchema,
   sendPasswordReset,
   signInWithPassword,
-  signOut,
   signUpWithPassword,
   startGoogleOAuth,
   startMicrosoftOAuth,
@@ -74,6 +74,7 @@ import {
   describeAuthProviderError,
   describeAuthValidationIssues,
 } from "./auth.messages";
+import { AuthSessionRevocation } from "./auth.sessionRevocation";
 
 export const authRouter = Router();
 
@@ -557,21 +558,27 @@ authRouter.get("/session", requireAuth, asyncRoute(async (_req, res) => {
 
 authRouter.post("/logout", asyncRoute(async (req, res) => {
   setOperation("auth.session");
-  try {
-    const client = createRequestSupabase(req, res);
-    await signOut(client, req.body?.scope === "global" ? "global" : "local");
-  } catch (error) {
-    // Local cookie removal must not depend on the upstream revocation request,
-    // but a GoTrue that cannot revoke sessions is an outage worth seeing.
-    const failure = new AppError(
-      "auth.supabase_unavailable",
-      "upstream sign-out failed",
-      { cause: error },
-    );
-    reportError(failure, { level: "warning", tags: { component: "http" } });
-    console.error("[auth/logout] upstream sign-out failed", failure);
-  } finally {
-    clearRequestAuthCookies(req, res);
+  const scope = req.body?.scope === "global" ? "global" : "local";
+  // Local cookie removal must not depend on the upstream revocation request.
+  const outcome = await AuthSessionRevocation.complete(
+    AuthSessionRevocation.revokeOpened(
+      () => createRequestSupabase(req, res),
+      scope,
+      "[auth/logout]",
+    ),
+    () => clearRequestAuthCookies(req, res),
+  );
+  // This browser is signed out either way. Someone who asked to end every
+  // session must not be told that it happened when it did not.
+  if (scope === "global" && !outcome.accepted) {
+    res.set("retry-after", "5");
+    return sendInternalError(res, outcome.failure, 503, {
+      report: false,
+      answer: {
+        code: UPSTREAM_UNAVAILABLE_CODE,
+        detail: AuthSessionRevocation.NOT_REVOKED_DETAIL,
+      },
+    });
   }
   res.status(204).end();
 }));
@@ -600,8 +607,16 @@ authRouter.patch("/password", requireAuth, asyncRoute(async (req, res) => {
   const { data, error } = await updatePassword(client, parsed.data.password);
   if (error || !data.user) return authError(res, error);
   if (parsed.data.signOut) {
-    await signOut(client, "global");
-    clearRequestAuthCookies(req, res);
+    const outcome = await AuthSessionRevocation.complete(
+      AuthSessionRevocation.revoke(client, "global", "[auth/password]"),
+      () => clearRequestAuthCookies(req, res),
+    );
+    // The password did change, so this is not an error. The caller is told
+    // whether the other sessions were ended as well.
+    return res.json({
+      user: await serializeAuthUser(data.user),
+      sessionsRevoked: outcome.accepted,
+    });
   }
   res.json({ user: await serializeAuthUser(data.user) });
 }));

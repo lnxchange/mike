@@ -64,6 +64,7 @@ function makeLimiter(options: {
   skip?: (req: express.Request) => boolean;
   keyGenerator?: (req: express.Request) => string;
   skipSuccessfulRequests?: boolean;
+  skipFailedRequests?: boolean;
 }) {
   return rateLimit({
     windowMs: options.windowMs,
@@ -73,6 +74,7 @@ function makeLimiter(options: {
     skip: (req) => req.method === "OPTIONS" || options.skip?.(req) === true,
     keyGenerator: options.keyGenerator,
     skipSuccessfulRequests: options.skipSuccessfulRequests,
+    skipFailedRequests: options.skipFailedRequests,
     // A machine code lets clients classify the failure without parsing
     // prose; the detail stays specific to the lane that was exhausted.
     message: rateLimitedBody(
@@ -137,6 +139,10 @@ const exportLimiter = makeLimiter({
   windowMs: hours(envInt("RATE_LIMIT_EXPORT_WINDOW_HOURS", 1)),
   max: envInt("RATE_LIMIT_EXPORT_MAX", 10),
   message: "Too many export requests. Please try again later.",
+  // The limiter runs before the router's requireAuth, so without this a
+  // request that is refused (no session, no access, an invalid body) would
+  // spend the budget of everyone behind the same address.
+  skipFailedRequests: true,
 });
 
 const workflowImportLimiter = makeLimiter({

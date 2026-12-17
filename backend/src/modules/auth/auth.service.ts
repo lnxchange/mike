@@ -20,6 +20,7 @@ import {
 import type { Session, SupabaseClient, User } from "@supabase/supabase-js";
 import { consumeAuthHandoff, issueAuthHandoff } from "../../lib/authHandoff";
 import { MICROSOFT_GRAPH_SCOPES } from "../../lib/microsoftOAuth";
+import { AuthSessionRevocation } from "./auth.sessionRevocation";
 
 // ---------------------------------------------------------------------------
 // Request payload schemas
@@ -271,7 +272,7 @@ export async function currentUser(
 }
 
 export function signOut(client: SupabaseClient, scope: "global" | "local") {
-  return client.auth.signOut({ scope });
+  return AuthSessionRevocation.request(client, scope);
 }
 
 export function updateEmail(

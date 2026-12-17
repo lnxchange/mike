@@ -20,7 +20,8 @@ import request from "supertest";
 // Env is set inside vi.hoisted so it lands before app.ts reads it at import.
 // ---------------------------------------------------------------------------
 const { insertedJobs, dbJobsEnabled } = vi.hoisted(() => {
-    // 3, not 2: the no-runner test below spends one before the budget test.
+    // Three successful schedules fill the budget. Refusals, including the
+    // no-runner 503 above the budget test, do not spend it.
     process.env.RATE_LIMIT_EXPORT_MAX = "3";
     process.env.RATE_LIMIT_EXPORT_WINDOW_HOURS = "1";
     process.env.RATE_LIMIT_GENERAL_MAX = "500";
@@ -113,23 +114,30 @@ describe("async exports", () => {
     });
 
     it("POST /user/exports is under the export budget; the poll is not", async () => {
-        // The budget is 3/hour for this suite; one was spent above.
-        const first = await request(app)
-            .post("/user/exports")
-            .set(...AUTH)
-            .send({ type: "account" });
-        expect(first.status).toBe(202);
-        const second = await request(app)
-            .post("/user/exports")
-            .set(...AUTH)
-            .send({ type: "account" });
-        expect(second.status).toBe(202);
+        // Refused requests spend none of the budget: the limiter runs before
+        // authentication and is keyed by address, so counting them would let
+        // requests that never reach an export lock out everyone behind that
+        // address.
+        for (let i = 0; i < 5; i++) {
+            const refused = await request(app)
+                .post("/user/exports")
+                .set(...AUTH)
+                .send({ type: "no-such-export" });
+            expect(refused.status).toBe(400);
+        }
+        for (let i = 0; i < 3; i++) {
+            const accepted = await request(app)
+                .post("/user/exports")
+                .set(...AUTH)
+                .send({ type: "account" });
+            expect(accepted.status).toBe(202);
+        }
 
-        const third = await request(app)
+        const over = await request(app)
             .post("/user/exports")
             .set(...AUTH)
             .send({ type: "account" });
-        expect(third.status).toBe(429);
+        expect(over.status).toBe(429);
 
         // Polling an export must stay usable after the POST budget is spent —
         // otherwise a user who scheduled an export cannot watch it finish.
