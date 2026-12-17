@@ -139,4 +139,79 @@ describe("buildWorkflowStore", () => {
     );
     fake.done();
   });
+
+  const listedOwn = {
+    id: "wf",
+    user_id: "u",
+    access_scope: "private",
+    title: "Mine",
+    prompt_md: "steps",
+  };
+
+  function resumeStore(creatorAuthored: boolean, content: unknown) {
+    return scriptedDb([
+      { table: "mike_workflows", data: [] },
+      { rpc: "get_workflows_overview", data: [listedOwn] },
+      { rpc: "get_workflows_overview", data: [] },
+      {
+        table: "chat_messages",
+        data: { id: "m", content, citations: null, author_user_id: "u" },
+      },
+      {
+        table: "workflows",
+        data: {
+          id: "wf",
+          user_id: "u",
+          org_id: null,
+          visibility: "private",
+          creator_authored: creatorAuthored,
+          archived_at: null,
+        },
+      },
+      { table: "documents", data: [] },
+    ]);
+  }
+
+  it("keeps the approval guard when a paused workflow is no longer the creator's own", async () => {
+    const fake = resumeStore(false, [
+      { type: "workflow_applied", workflow_id: "wf", shared: false },
+    ]);
+    const store = await buildWorkflowStore("u", "u@example.com", fake.db, null, "wf", {
+      chatId: "chat",
+      messageId: "m",
+    });
+    expect(store.sharedWorkflowUsed).toBe(true);
+    expect(store.get("wf")?.privateToUser).toBe(false);
+    fake.done();
+  });
+
+  it("drops the approval guard when the paused workflow is still the creator's own", async () => {
+    const fake = resumeStore(true, [
+      { type: "text" },
+      { type: "workflow_applied", workflow_id: "wf", shared: false },
+    ]);
+    const store = await buildWorkflowStore("u", "u@example.com", fake.db, null, "wf", {
+      chatId: "chat",
+      messageId: "m",
+    });
+    expect(store.sharedWorkflowUsed).toBeUndefined();
+    expect(store.get("wf")?.privateToUser).toBe(true);
+    fake.done();
+  });
+
+  it("keeps the approval guard when the paused answer cannot be loaded", async () => {
+    const fake = scriptedDb([
+      { table: "mike_workflows", data: [] },
+      { rpc: "get_workflows_overview", data: [listedOwn] },
+      { rpc: "get_workflows_overview", data: [] },
+      { table: "chat_messages", error: { code: "PGRST116", message: "gone" } },
+      { table: "documents", data: [] },
+    ]);
+    const store = await buildWorkflowStore("u", "u@example.com", fake.db, null, "wf", {
+      chatId: "chat",
+      messageId: "m",
+    });
+    expect(store.sharedWorkflowUsed).toBe(true);
+    fake.done();
+  });
 });

@@ -1393,7 +1393,19 @@ describe("upload processing", () => {
       workflow_id: "55555555-5555-4555-8555-555555555555",
       filename: baseFile.filename,
     };
+    const owned = {
+      id: asset.workflow_id,
+      user_id: baseSession.user_id,
+      org_id: null,
+      visibility: "private",
+      creator_authored: true,
+      archived_at: null,
+    };
     const db = fakeDb({
+      workflows: [
+        { data: { org_id: null }, error: null },
+        { data: owned, error: null },
+      ],
       documents: [{ data: asset, error: null }],
     });
 
@@ -1415,6 +1427,31 @@ describe("upload processing", () => {
       filename: asset.filename,
     });
     expect(mocks.copyFile).toHaveBeenCalledOnce();
+  });
+
+  it("does not copy a workflow asset once the destination is no longer editable", async () => {
+    const db = fakeDb({
+      workflows: [
+        { data: { org_id: null }, error: null },
+        { data: null, error: null },
+      ],
+    });
+
+    await expect(
+      processUploadFile(
+        db as never,
+        {
+          ...baseSession,
+          purpose: "document_create",
+          destination: {
+            scope: "workflow",
+            workflow_id: "55555555-5555-4555-8555-555555555555",
+          },
+        },
+        baseFile,
+      ),
+    ).rejects.toThrow("upload_destination_changed");
+    expect(mocks.copyFile).not.toHaveBeenCalled();
   });
 
   it("creates a new document version from the sealed object", async () => {
@@ -1508,6 +1545,7 @@ describe("upload processing", () => {
     const officeBytes = await minimalDocxBytes();
     mocks.createFileReadStream.mockImplementation(() => Readable.from([officeBytes]));
     const db = scriptedDb([
+      { data: null },
       { data: { id: "v", storage_path: "old/source.docx", pdf_storage_path: "old/rendition.pdf", content_sha256: "a".repeat(64) } },
       { data: { id: "v" } },
     ]);
@@ -1543,6 +1581,7 @@ describe("upload processing", () => {
 
   it("keeps a PDF source as its own rendition when generation is disabled", async () => {
     const db = scriptedDb([
+      { data: null },
       { data: { id: "v", storage_path: "old/source.pdf" } },
       { data: { id: "v" } },
     ]);
@@ -1904,6 +1943,7 @@ describe("upload processing", () => {
       { data: baseFile },
       { data: { id: "job-1" } },
       { error: null },
+      { data: null },
       { data: { id: "v", storage_path: "old/key", content_sha256: "b".repeat(64) } },
       { data: { id: "job-1" } },
       { error: null },

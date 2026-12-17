@@ -1,5 +1,6 @@
 // workflows listing — implementation behind the module facade.
 import { listWorkspaceWorkflows } from "../../lib/workflowWorkspace";
+import { SharedWorkflowTrust } from "../../lib/sharedWorkflowTrust";
 import { type Db } from "../../lib/supabase";
 import { type PaginationParams } from "../../lib/pagination";
 import { type WorkflowSort } from "../../lib/sort";
@@ -38,6 +39,12 @@ export async function listWorkflows(
     (data ?? []) as WorkflowRecord[],
   );
   if (accessSummary.error) return { ok: false, error: accessSummary.error };
+  const published = await SharedWorkflowTrust.applyPublishedEditPermissions(
+    db,
+    userId,
+    accessSummary.rows,
+  );
+  if (!published.ok) return { ok: false, error: published.error };
   const databaseWorkflows = accessSummary.rows.map(withDatabaseWorkflow);
   return {
     ok: true,
@@ -70,6 +77,12 @@ export async function listWorkflowsPage(
     (data ?? []) as WorkflowRecord[],
   );
   if (accessSummary.error) return { ok: false, error: accessSummary.error };
+  const published = await SharedWorkflowTrust.applyPublishedEditPermissions(
+    db,
+    params.userId,
+    accessSummary.rows,
+  );
+  if (!published.ok) return { ok: false, error: published.error };
   const workflows = accessSummary.rows.map(withDatabaseWorkflowSummary);
   return {
     ok: true,

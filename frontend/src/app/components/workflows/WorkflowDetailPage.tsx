@@ -159,7 +159,9 @@ export function WorkflowDetailPage({ id, workflowType }: Props) {
 
   const workflowRole = roleFromLoaded(workflow);
   const readOnly =
-    (workflow?.is_system ?? false) || !can(workflowRole, "content.edit");
+    (workflow?.is_system ?? false) ||
+    workflow?.allow_edit === false ||
+    !can(workflowRole, "content.edit");
   const canShare = can(workflowRole, "access.manage");
   const canOpenSource =
     WORKFLOW_CONTRIBUTIONS_ENABLED && canShare && workflow?.is_system !== true;

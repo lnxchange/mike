@@ -575,7 +575,19 @@ export async function prepareChatStream(
             { timeZone, now: new Date(), userSentAt },
         );
 
-        const workflowStore = await buildWorkflowStore(userId, userEmail, db, contentOrgId);
+        const workflowStore = await buildWorkflowStore(
+            userId,
+            userEmail,
+            db,
+            contentOrgId,
+            lastUser?.workflow?.id,
+            args.askInputsResponse
+                ? {
+                      chatId,
+                      messageId: args.askInputsResponse.assistant_message_id,
+                  }
+                : undefined,
+        );
 
         return {
             ok: true,

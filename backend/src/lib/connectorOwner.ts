@@ -11,6 +11,13 @@ export type ConnectorOwner = {
     userId: string;
     /** A team organization's id, or null for Personal. */
     orgId: string | null;
+    /**
+     * Set while a workflow someone else wrote, or could have changed, is in
+     * use. Connector writes then wait for approval even when the connector's
+     * own setting does not ask. Read live: a sibling call can raise it while
+     * a connection is opening.
+     */
+    readonly forceWriteApproval?: boolean;
 };
 
 export function personalConnectorOwner(userId: string): ConnectorOwner {

@@ -6,6 +6,7 @@ import type {
 import { z } from "zod";
 import type { Db } from "../supabase";
 import type { ConnectorOwner } from "../connectorOwner";
+import { SharedWorkflowTrust } from "../sharedWorkflowTrust";
 import type { ConnectorCallPlan, McpToolEvent } from "../mcp/types";
 import { withKind, type ErrorKind } from "../appError";
 import { reportError } from "../observability/sentry";
@@ -280,7 +281,10 @@ async function recheckWorkspaceWrite(
   const { grant } = await resolveCall(db, owner, name, input);
   if (grant.grant_id !== grantId)
     throw new GoogleWorkspaceError("The Google connection changed. Review the action again.");
-  if (!approved && grant.require_write_approval)
+  if (
+    !approved &&
+    SharedWorkflowTrust.approvalRequired(owner, !!grant.require_write_approval)
+  )
     throw new GoogleWorkspaceError("This Google action requires approval in the assistant.");
 }
 
@@ -303,7 +307,13 @@ export async function planGoogleWorkspaceCall(
       name,
       input,
     );
-    if (!tool.write || grant.require_write_approval !== true)
+    if (
+      !tool.write ||
+      !SharedWorkflowTrust.approvalRequired(
+        owner,
+        grant.require_write_approval === true,
+      )
+    )
       return { type: "run" };
     const token = await workspaceAccessToken(db, owner, provider);
     const action = await prepareWorkspaceAction(provider, name, args, token);

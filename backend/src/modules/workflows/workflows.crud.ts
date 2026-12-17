@@ -1,7 +1,10 @@
+import { isDeepStrictEqual } from "node:util";
 import { captureInlineDocumentCleanup, completeInlineDocumentCleanup } from "../documents/documents.service";
 // workflows crud — implementation behind the module facade.
 import { type Db } from "../../lib/supabase";
 import { getOrgRole, parseContentVisibility } from "../../lib/access";
+import { can } from "../../lib/permissions";
+import { SharedWorkflowTrust } from "../../lib/sharedWorkflowTrust";
 import { isPersonalOrg } from "../../lib/personalOrgs";
 // devLog comes from lib/chat/types (a leaf file — importing the whole chat
 // barrel here just for a logger would be a heavy dependency edge).
@@ -105,6 +108,10 @@ export async function createWorkflow(
         DEFAULT_WORKFLOW_JURISDICTIONS,
       org_id: orgId,
       visibility: requestedVisibility.visibility ?? "private",
+      creator_authored: SharedWorkflowTrust.creatorAuthoredOnCreate(
+        skill_md,
+        columns_config,
+      ),
     })
     .select("*")
     .single();
@@ -142,6 +149,7 @@ export async function createWorkflow(
       {
         role: "owner",
         allowEdit: true,
+        allowPublish: !!orgId,
         isOwner: true,
       },
     ),
@@ -183,11 +191,13 @@ export async function updateWorkflow(
     updates.jurisdictions = normalizeJurisdictions(metadata.jurisdictions);
 
   const access = await resolveWorkflowAccess(db, workflowId, userId, userEmail);
-  if (!access || !access.allowEdit) {
+  if (!access || !can(access.role, "content.edit")) {
     return { ok: false, kind: "not_editable" };
   }
-  // Who can open a workflow is an Owner's decision, unlike its content,
-  // which an Editor may change.
+  // Who can open a workflow is an Owner's decision. Publishing an
+  // organization workflow is narrower: only its creator or an organization
+  // admin, so a delegated owner cannot unpublish, edit, and republish it
+  // under the creator's name.
   const requestedVisibility = parseContentVisibility(
     body.visibility,
     access.workflow.org_id,
@@ -205,22 +215,59 @@ export async function updateWorkflow(
         kind: "forbidden",
         detail: "Only a workflow owner can change who has access.",
       };
+    if (
+      requestedVisibility.visibility !== access.workflow.visibility &&
+      !access.allowPublish
+    )
+      return {
+        ok: false,
+        kind: "forbidden",
+        detail:
+          "Only the creator or an organization admin can publish or unpublish this workflow.",
+      };
     updates.visibility = requestedVisibility.visibility;
   }
-  const { data, error } = await db
-    .from("workflows")
-    .update(updates)
-    .eq("id", workflowId)
-    .select("*")
-    .single();
+  // Editors can still organize metadata. Clients may echo unchanged model
+  // fields (including JSONB with reordered keys). Never write those back
+  // over a concurrent edit.
+  if (!access.allowEdit) {
+    for (const field of SharedWorkflowTrust.MODEL_FIELDS) {
+      if (!(field in updates)) continue;
+      if (
+        !isDeepStrictEqual(updates[field], access.workflow[field])
+      )
+        return {
+          ok: false,
+          kind: "forbidden",
+          detail:
+            "Only the creator or an organization admin can edit a published workflow's instructions, title or columns.",
+        };
+      delete updates[field];
+    }
+  }
+  // Trust is one-way. Re-saving a collaborator's instructions as the
+  // creator, or later removing their grant, cannot establish authorship.
+  if (
+    !access.isCreator &&
+    SharedWorkflowTrust.MODEL_FIELDS.some((field) => field in updates)
+  )
+    updates.creator_authored = false;
+
+  if (Object.keys(updates).length === 0)
+    return {
+      ok: true,
+      body: withWorkflowAccess(withDatabaseWorkflow(access.workflow), access),
+    };
+
+  let update = db.from("workflows").update(updates).eq("id", workflowId);
+  // A private workflow may have been published since the access check.
+  if (access.workflow.org_id)
+    update = update.eq("visibility", access.workflow.visibility);
+  const { data, error } = await update.select("*").single();
   if (error || !data) return { ok: false, kind: "not_editable" };
   return {
     ok: true,
-    body: withWorkflowAccess(withDatabaseWorkflow(data as WorkflowRecord), {
-      role: access.role,
-      allowEdit: access.allowEdit,
-      isOwner: access.isOwner,
-    }),
+    body: withWorkflowAccess(withDatabaseWorkflow(data as WorkflowRecord), access),
   };
 }
 
@@ -279,11 +326,7 @@ export async function getWorkflowDetail(
     ok: true,
     body: {
       ...withOpenSourceSubmission(
-        withWorkflowAccess(withDatabaseWorkflow(access.workflow), {
-          role: access.role,
-          allowEdit: access.allowEdit,
-          isOwner: access.isOwner,
-        }),
+        withWorkflowAccess(withDatabaseWorkflow(access.workflow), access),
         openSourceSubmission,
       ),
       is_default: !!installation,

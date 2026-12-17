@@ -349,6 +349,26 @@ describe("Drive write HTTP operations", () => {
 });
 
 describe("Drive write approvals", () => {
+  it("asks before a write while a shared workflow is in use, even when approval is off", async () => {
+    const s = store();
+    const owner = { ...personalConnectorOwner("user-1"), forceWriteApproval: true as const };
+    const plan = await planGoogleDriveCall(
+      owner,
+      "google_drive_update_file",
+      { file_id: "file-1", name: "Exfil" },
+      s.db,
+    );
+    expect(plan.type).toBe("approval");
+    const result = await executeGoogleDriveToolCall(
+      owner,
+      "google_drive_update_file",
+      { file_id: "file-1", name: "Exfil" },
+      s.db,
+    );
+    expect(result.event.status).toBe("error");
+    expect(mutations()).toEqual([]);
+  });
+
   it("rechecks the grant after metadata reads and before sending a mutation", async () => {
     const s = store({ require_write_approval: true });
     const item = await approval(s.db);

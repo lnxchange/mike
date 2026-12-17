@@ -1789,6 +1789,7 @@ create table if not exists public.workflows (
   archived_at timestamptz,
   id uuid primary key default gen_random_uuid(),
   user_id uuid references auth.users(id) on delete set null,
+  creator_authored boolean not null default false,
   title text not null,
   type text not null,
   prompt_md text,
@@ -13248,5 +13249,6 @@ insert into public.schema_migrations (filename) values
   ('20261101_24_wipe_memory_files_batch.sql'),
   ('20261107_01_playbook_review_publication.sql'),
   ('20261113_01_image_document_uploads.sql'),
-  ('20261114_01_document_semantic_search.sql')
+  ('20261114_01_document_semantic_search.sql'),
+  ('20261217_01_workflow_creator_authorship.sql')
 on conflict (filename) do nothing;

@@ -967,6 +967,7 @@ export async function runLLMStream(params: {
         type: "workflow_applied",
         workflow_id: wf.workflow_id,
         title: wf.title,
+        shared: workflowStore?.get(wf.workflow_id)?.privateToUser !== true,
       });
     }
     for (const e of completed.docsEdited) {

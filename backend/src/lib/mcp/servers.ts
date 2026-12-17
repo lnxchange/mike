@@ -3,6 +3,7 @@ import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/
 import type { ConnectorApprovalItem } from "@mike/contracts";
 import type { OpenAIToolSchema } from "../llm";
 import { type ConnectorOwner, workspaceFilter } from "../connectorOwner";
+import { SharedWorkflowTrust } from "../sharedWorkflowTrust";
 import { AppError } from "../appError";
 import { reportError } from "../observability/sentry";
 import { createServerSupabase } from "../supabase";
@@ -576,7 +577,10 @@ export async function planMcpToolCall(
     const { connector, tool } = resolved;
     if (
         !mcpToolRequiresWriteAccess(tool) ||
-        connector.require_write_approval !== true
+        !SharedWorkflowTrust.approvalRequired(
+            owner,
+            connector.require_write_approval === true,
+        )
     )
         return { type: "run" };
     if (JSON.stringify(args).length > MAX_APPROVAL_ARGUMENT_CHARS) {
@@ -717,7 +721,10 @@ async function callResolvedTool(
                     );
                 if (
                     mcpToolRequiresWriteAccess(current.tool) &&
-                    current.connector.require_write_approval &&
+                    SharedWorkflowTrust.approvalRequired(
+                        owner,
+                        !!current.connector.require_write_approval,
+                    ) &&
                     !approvedFingerprint
                 )
                     throw new Error(

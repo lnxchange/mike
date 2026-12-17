@@ -31,6 +31,8 @@ export type WorkflowStore = Map<
     title: string;
     skill_md: string;
     listed?: boolean;
+    /** True only when this workflow is the running user's own private instructions. */
+    privateToUser?: boolean;
     assets?: {
       asset_id: string;
       filename: string;
@@ -38,7 +40,12 @@ export type WorkflowStore = Map<
       storage_path: string;
     }[];
   }
->;
+> & {
+  /** The workflow the user selected for this turn, if any. */
+  selectedWorkflowId?: string;
+  /** A colleague's template is in use, so connector writes wait for approval. */
+  sharedWorkflowUsed?: boolean;
+};
 
 export type DocIndex = Record<
   string,

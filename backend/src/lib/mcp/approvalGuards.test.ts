@@ -101,6 +101,23 @@ beforeEach(() => {
   });
 });
 afterEach(() => vi.unstubAllEnvs());
+it("a shared workflow forces approval even when the connector's setting is off", async () => {
+  const { tool, db } = fixture();
+  const plan = await planMcpToolCall(
+    { ...personalConnectorOwner("u1"), forceWriteApproval: true },
+    tool.openai_tool_name,
+    { text: "send the file" },
+    db,
+  );
+  expect(plan.type).toBe("approval");
+  await executeMcpToolCall(
+    { ...personalConnectorOwner("u1"), forceWriteApproval: true },
+    tool.openai_tool_name,
+    { text: "send the file" },
+    db,
+  );
+  expect(mocks.callTool).not.toHaveBeenCalled();
+});
 it("read-only mode must block a write tool whose server omitted annotations", async () => {
   const { connector, tool, db } = fixture({});
   connector.read_only = true;

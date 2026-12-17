@@ -17,6 +17,7 @@ import {
   ensureDocAccess,
   resolveStandaloneOrgId,
 } from "../../lib/access";
+import { SharedWorkflowTrust } from "../../lib/sharedWorkflowTrust";
 import type { Db } from "../../lib/supabase";
 import type { ParsedUploadSessionRequest } from "./uploads.manifest";
 import {
@@ -31,6 +32,26 @@ import {
  */
 const WORKFLOW_EDIT_FORBIDDEN =
   "You do not have permission to add documents to this workflow.";
+
+/** Re-checked when a session is opened and again before its bytes are copied. */
+export async function workflowDestinationEditable(
+  workflowId: string,
+  userId: string,
+  userEmail: string | null | undefined,
+  db: Db,
+): Promise<UploadOutcome> {
+  const workflowAccess = await checkWorkflowAccess(
+    workflowId,
+    userId,
+    userEmail,
+    db,
+  );
+  if (!workflowAccess.ok)
+    return failure(404, { detail: "Workflow not found or not editable" });
+  if (!SharedWorkflowTrust.mayEditContent(workflowAccess))
+    return failure(403, { detail: WORKFLOW_EDIT_FORBIDDEN });
+  return { ok: true };
+}
 
 export async function validateDestinationAccess(
   manifest: ParsedUploadSessionRequest,
@@ -64,20 +85,10 @@ export async function validateDestinationAccess(
       if (!workflow || workflow.type !== "assistant") {
         return failure(404, { detail: "Workflow not found or not editable" });
       }
-      const workflowAccess = await checkWorkflowAccess(
-        workflowId,
-        userId,
-        userEmail,
-        db,
-      );
       // Same split as the project branch below: a workflow the caller cannot
       // see is "not found"; a workflow they can open but not edit is refused
       // with the reason, so a Viewer is not told it vanished.
-      if (!workflowAccess.ok)
-        return failure(404, { detail: "Workflow not found or not editable" });
-      if (!can(workflowAccess.projectRole, "content.edit"))
-        return failure(403, { detail: WORKFLOW_EDIT_FORBIDDEN });
-      return { ok: true };
+      return workflowDestinationEditable(workflowId, userId, userEmail, db);
     }
     if (destination.scope === "project") {
       const projectId = destination.project_id as string;
@@ -209,18 +220,13 @@ export async function validateDestinationAccess(
     return failure(404, { detail: "Workflow not found or not editable" });
   }
 
-  const workflowAccess = await checkWorkflowAccess(
+  const editable = await workflowDestinationEditable(
     workflowId,
     userId,
     userEmail,
     db,
   );
-  if (!workflowAccess.ok) {
-    return failure(404, { detail: "Workflow not found or not editable" });
-  }
-  if (!can(workflowAccess.projectRole, "content.edit")) {
-    return failure(403, { detail: WORKFLOW_EDIT_FORBIDDEN });
-  }
+  if (!editable.ok) return editable;
   if (workflow.type === "tabular") {
     return failure(400, {
       detail: "Assets are only supported for assistant workflows",
