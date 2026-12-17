@@ -5,7 +5,10 @@ import { folderPathResolver } from "../../../lib/folderTree";
 import { deadlineMessage, type StreamStopReason } from "../../../lib/streamRuns";
 import crypto from "crypto";
 import type { Db } from "../../../lib/supabase";
-import { listWorkspaceWorkflows } from "../../../lib/workflowWorkspace";
+import {
+  listWorkspaceWorkflows,
+  workflowUseInWorkspace,
+} from "../../../lib/workflowWorkspace";
 import { SharedWorkflowTrust } from "../../../lib/sharedWorkflowTrust";
 import { teamOrgIdOf } from "../../../lib/personalOrgs";
 import { ensureDocAccess } from "../../../lib/access";
@@ -1796,7 +1799,8 @@ export async function buildWorkflowStore(
         title: wf.title,
         skill_md: wf.prompt_md,
         listed: true,
-        // Optimistic. Execution rechecks authorship before the first tool call.
+        // The list has no creator_authored column. Execution, and a resume
+        // that would otherwise lift the guard, recheck authorship.
         privateToUser: wf.user_id === userId && wf.access_scope === "private",
       });
     }
@@ -1817,16 +1821,48 @@ export async function buildWorkflowStore(
     const events = Array.isArray(row?.content)
       ? (row.content as { type?: unknown; shared?: unknown; workflow_id?: unknown; events?: unknown }[])
       : null;
-    if (
-      !events ||
-      withDelegationEvents(events).some((event) =>
-        SharedWorkflowTrust.eventKeepsSharedGuard(
-          event,
-          (id) => store.get(id)?.privateToUser === true,
-        ),
-      )
-    )
+    if (!events) {
       store.sharedWorkflowUsed = true;
+    } else {
+      const expanded = withDelegationEvents(events);
+      // The list flag is only creator plus private scope. A collaborator can
+      // clear creator_authored while the answer is paused, and this slice may
+      // not select or reread the workflow. Confirm authorship before the
+      // stored "own instructions" mark is allowed to drop the guard.
+      const claimedOwn = new Set<string>();
+      for (const event of expanded) {
+        if (
+          event?.type === "workflow_applied" &&
+          event.shared === false &&
+          typeof event.workflow_id === "string"
+        )
+          claimedOwn.add(event.workflow_id);
+      }
+      const stillOwn = new Set<string>();
+      for (const id of claimedOwn) {
+        const verdict = await workflowUseInWorkspace(
+          db,
+          id,
+          userId,
+          userEmail,
+          workspace,
+        ).catch(() => false as const);
+        if (verdict === "creator") stillOwn.add(id);
+        else {
+          const entry = store.get(id);
+          if (entry) entry.privateToUser = false;
+        }
+      }
+      if (
+        expanded.some((event) =>
+          SharedWorkflowTrust.eventKeepsSharedGuard(
+            event,
+            (id) => stillOwn.has(id),
+          ),
+        )
+      )
+        store.sharedWorkflowUsed = true;
+    }
   }
   const databaseWorkflowIds = [...store.entries()]
     .filter(([, workflow]) => workflow.listed !== false)

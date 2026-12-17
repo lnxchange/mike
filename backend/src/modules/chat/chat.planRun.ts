@@ -443,7 +443,10 @@ async function prepareContinuationContext(
             args.userId,
             args.userEmail ?? undefined,
             args.db,
-            null,
+            // The chat's own workspace. A personal listing would miss the
+            // creator's private workflow in a team organization and then
+            // treat that absence as a shared workflow.
+            access.chat.org_id ?? null,
             [...messages].reverse().find((message) => message.role === "user")?.workflow?.id,
             { chatId: args.chatId, messageId: args.assistantMessageId },
         ),
