@@ -10,7 +10,7 @@
 // limit in app.ts stays small no matter how large the upload is.
 
 import { randomUUID } from "node:crypto";
-import rateLimit from "express-rate-limit";
+import { rateLimit } from "express-rate-limit";
 import { z } from "zod";
 import { Router, type Response } from "express";
 
