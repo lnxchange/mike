@@ -32,6 +32,7 @@ describe("createWorkflow visibility", () => {
         expect(fake.calls[2].payload).toMatchObject({
             org_id: ORG,
             visibility: "private",
+            creator_authored: true,
         });
         // Belonging to an organization is not being shared with it.
         expect(result).toMatchObject({
@@ -143,9 +144,10 @@ describe("updateWorkflow visibility", () => {
         fake.done();
     });
 
-    it("stops an editor changing who can open it, while still letting them edit", async () => {
-        // On a public workflow a plain member is an Editor: the content is
-        // theirs to change, the audience is not.
+    it("stops an editor changing who can open a published workflow or rewrite its instructions", async () => {
+        // On a public workflow a plain member can still change metadata.
+        // The title, instructions, and columns belong to the creator or an
+        // organization admin.
         const steps = [
             { table: "workflows", data: workflowRow },
             { table: "workflows", data: workflowRow },
@@ -163,19 +165,54 @@ describe("updateWorkflow visibility", () => {
         ).resolves.toMatchObject({ ok: false, kind: "forbidden" });
         refused.done();
 
-        const allowed = scriptedDb([
+        const title = scriptedDb(steps);
+        await expect(
+            updateWorkflow(title.db, {
+                workflowId: "w1",
+                userId: "colleague",
+                userEmail: "colleague@firm.example",
+                body: { metadata: { title: "Renamed" } },
+            }),
+        ).resolves.toMatchObject({ ok: false, kind: "forbidden" });
+        title.done();
+
+        const language = scriptedDb([
             ...steps,
             { table: "workflows", op: "update", data: workflowRow },
         ]);
         await expect(
-            updateWorkflow(allowed.db, {
+            updateWorkflow(language.db, {
+                workflowId: "w1",
+                userId: "colleague",
+                userEmail: "colleague@firm.example",
+                body: { metadata: { language: "French" } },
+            }),
+        ).resolves.toMatchObject({ ok: true });
+        expect(language.calls.at(-1)?.payload).toEqual({ language: "French" });
+        language.done();
+    });
+
+    it("lets an organization admin edit published instructions and clears creator authorship", async () => {
+        const fake = scriptedDb([
+            { table: "workflows", data: workflowRow },
+            { table: "workflows", data: workflowRow },
+            { table: "org_members", data: { role: "admin" } },
+            { table: "workflow_org_access_overrides", data: null },
+            { table: "workflows", op: "update", data: workflowRow },
+        ]);
+        await expect(
+            updateWorkflow(fake.db, {
                 workflowId: "w1",
                 userId: "colleague",
                 userEmail: "colleague@firm.example",
                 body: { metadata: { title: "Renamed" } },
             }),
         ).resolves.toMatchObject({ ok: true });
-        allowed.done();
+        expect(fake.calls.at(-1)?.payload).toEqual({
+            title: "Renamed",
+            creator_authored: false,
+        });
+        fake.done();
     });
 
     it("hides a private workflow from a member it was not shared with", async () => {

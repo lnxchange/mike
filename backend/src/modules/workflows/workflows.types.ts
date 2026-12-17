@@ -93,6 +93,9 @@ export type WorkflowAccess =
       workflow: WorkflowRecord;
       role: ProjectRole;
       allowEdit: boolean;
+      allowPublish: boolean;
       isOwner: boolean;
+      isCreator: boolean;
+      orgRole: string | null;
     }
   | null;

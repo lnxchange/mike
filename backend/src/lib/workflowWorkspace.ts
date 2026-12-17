@@ -1,8 +1,36 @@
 import { checkWorkflowAccess } from "./access";
 import { teamOrgIdOf, teamOrgIdsAmong } from "./personalOrgs";
 import { chunkArray } from "./arrays";
+import { SharedWorkflowTrust } from "./sharedWorkflowTrust";
 import type { Db } from "./supabase";
 import { PERSONAL_WORKSPACE, workspaceMatches } from "./workspace";
+
+/**
+ * Whether this workflow may run here, and as whose words.
+ * "creator" is the running user's own private instructions.
+ * "template" may run, but it is a colleague's template.
+ */
+export async function workflowUseInWorkspace(
+  db: Db,
+  workflowId: string,
+  userId: string,
+  userEmail: string | null | undefined,
+  workspace: string,
+): Promise<false | "creator" | "template"> {
+  const access = await checkWorkflowAccess(workflowId, userId, userEmail, db);
+  if (
+    !access.ok ||
+    !workspaceMatches(workspace, await teamOrgIdOf(db, access.workflow.org_id))
+  )
+    return false;
+  return SharedWorkflowTrust.isOwnInstructions({
+    isCreator: access.isCreator,
+    creatorAuthored: access.workflow.creator_authored === true,
+    visibility: access.workflow.visibility,
+  })
+    ? "creator"
+    : "template";
+}
 
 /** Authorization and placement are independent requirements. */
 export async function canUseWorkflowInWorkspace(
@@ -12,11 +40,7 @@ export async function canUseWorkflowInWorkspace(
   userEmail: string | null | undefined,
   workspace: string,
 ): Promise<boolean> {
-  const access = await checkWorkflowAccess(workflowId, userId, userEmail, db);
-  return (
-    access.ok &&
-    workspaceMatches(workspace, await teamOrgIdOf(db, access.workflow.org_id))
-  );
+  return (await workflowUseInWorkspace(db, workflowId, userId, userEmail, workspace)) !== false;
 }
 
 /** Full records for execution and pickers, using the ordinary access-aware RPC. */

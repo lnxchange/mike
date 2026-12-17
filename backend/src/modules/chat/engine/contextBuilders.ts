@@ -6,6 +6,7 @@ import { deadlineMessage, type StreamStopReason } from "../../../lib/streamRuns"
 import crypto from "crypto";
 import type { Db } from "../../../lib/supabase";
 import { listWorkspaceWorkflows } from "../../../lib/workflowWorkspace";
+import { SharedWorkflowTrust } from "../../../lib/sharedWorkflowTrust";
 import { teamOrgIdOf } from "../../../lib/personalOrgs";
 import { ensureDocAccess } from "../../../lib/access";
 import { attachActiveVersionPaths } from "../../../lib/documentVersions";
@@ -77,7 +78,7 @@ export function generateSpotlightNonce(conversationId?: string | null): string {
 /**
  * Neutralizes fence tokens the fenced text tries to smuggle in: redacts any
  * echoed nonce and HTML-encodes the `<` of any literal fence tag (the
- * `<untrusted-content>`, `<workflow-instructions>`, and `<user-instructions>`
+ * `<untrusted-content>`, `<workflow-instructions>`, `<workflow-template>`, and `<user-instructions>`
  * families), so even a sloppy model never sees a clean boundary token inside
  * the data.
  */
@@ -86,7 +87,7 @@ function neutralizeFenceTokens(text: string, nonce: string): string {
     .split(nonce)
     .join("[redacted-nonce]")
     .replace(
-      /<(\/?)(untrusted-content|workflow-instructions|user-instructions)/gi,
+      /<(\/?)(untrusted-content|workflow-instructions|workflow-template|user-instructions)/gi,
       "&lt;$1$2",
     );
 }
@@ -268,9 +269,9 @@ export function spotlightFilename(filename: string, nonce?: string): string {
  * `spotlight()`, so a malicious workflow body cannot close its own fence or
  * forge an `<untrusted-content>` boundary.
  */
-export function spotlightWorkflow(text: string, nonce: string): string {
+export function spotlightWorkflow(text: string, nonce: string, shared = false): string {
   const neutralized = neutralizeFenceTokens(text, nonce);
-  return `<workflow-instructions nonce="${nonce}">\n${neutralized}\n</workflow-instructions nonce="${nonce}">`;
+  return SharedWorkflowTrust.wrap(neutralized, nonce, shared);
 }
 
 /** Tail of a turn's reasoning kept when it is replayed to the model. */
@@ -1718,6 +1719,9 @@ export async function buildWorkflowStore(
   userEmail: string | null | undefined,
   db: Db,
   orgId: string | null = null,
+  selectedWorkflowId?: string,
+  /** The paused answer an ask_inputs_response or plan slice resumes. */
+  resumedAnswer?: { chatId: string; messageId: string },
 ): Promise<WorkflowStore> {
   const store: WorkflowStore = new Map();
   const workspace = (await teamOrgIdOf(db, orgId)) ?? "personal";
@@ -1781,13 +1785,48 @@ export async function buildWorkflowStore(
   // Global catalog entries above are the sole workspace-independent exception.
   const workflows = await listWorkspaceWorkflows<{
     id: string;
+    user_id: string | null;
+    access_scope: string;
     title: string;
     prompt_md: string;
   }>(db, { userId, userEmail, type: "assistant", workspace });
   for (const wf of workflows) {
     if (wf.prompt_md) {
-      store.set(wf.id, { title: wf.title, skill_md: wf.prompt_md, listed: true });
+      store.set(wf.id, {
+        title: wf.title,
+        skill_md: wf.prompt_md,
+        listed: true,
+        // Optimistic. Execution rechecks authorship before the first tool call.
+        privateToUser: wf.user_id === userId && wf.access_scope === "private",
+      });
     }
+  }
+  // Protect calls made before the model reads the selected workflow.
+  if (selectedWorkflowId) {
+    store.selectedWorkflowId = selectedWorkflowId;
+    if (!store.get(selectedWorkflowId)?.privateToUser) store.sharedWorkflowUsed = true;
+  }
+  // Rebuild the guard from the server's paused answer, including delegated
+  // work. Losing access to the template cannot lift the restriction.
+  if (resumedAnswer && !store.sharedWorkflowUsed) {
+    const row = await loadAssistantMessage(
+      db,
+      resumedAnswer.chatId,
+      resumedAnswer.messageId,
+    ).catch(() => null);
+    const events = Array.isArray(row?.content)
+      ? (row.content as { type?: unknown; shared?: unknown; workflow_id?: unknown; events?: unknown }[])
+      : null;
+    if (
+      !events ||
+      withDelegationEvents(events).some((event) =>
+        SharedWorkflowTrust.eventKeepsSharedGuard(
+          event,
+          (id) => store.get(id)?.privateToUser === true,
+        ),
+      )
+    )
+      store.sharedWorkflowUsed = true;
   }
   const databaseWorkflowIds = [...store.entries()]
     .filter(([, workflow]) => workflow.listed !== false)

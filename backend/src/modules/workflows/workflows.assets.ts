@@ -224,6 +224,17 @@ export async function copyDocumentsToWorkflowAssets(
       });
     }
 
+    const stillAllowed = await resolveWorkflowAccess(
+      db,
+      workflowId,
+      userId,
+      userEmail,
+    );
+    if (!stillAllowed?.allowEdit) {
+      await enqueueStorageCleanup(db, [...copiedPaths]);
+      return { ok: false, kind: "not_editable" };
+    }
+
     const { error: insertDocumentsError } = await db.from("documents").insert(
       plans.map((plan) => ({
         id: plan.documentId,

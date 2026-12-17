@@ -2,6 +2,7 @@
 import { type Db } from "../../lib/supabase";
 import { checkWorkflowAccess } from "../../lib/access";
 import { can } from "../../lib/permissions";
+import { SharedWorkflowTrust } from "../../lib/sharedWorkflowTrust";
 import { WorkflowAccess, WorkflowRecord } from "./workflows.types";
 import { workflowTypeFrom } from "./workflows.serialization";
 
@@ -23,11 +24,16 @@ export async function resolveWorkflowAccess(
   if (!workflow) return null;
   const verdict = await checkWorkflowAccess(workflowId, userId, userEmail, db);
   if (!verdict.ok) return null;
+  const isOwner = can(verdict.projectRole, "access.manage");
   return {
     workflow: workflow as WorkflowRecord,
     role: verdict.projectRole,
-    allowEdit: can(verdict.projectRole, "content.edit"),
-    isOwner: can(verdict.projectRole, "access.manage"),
+    isCreator: verdict.isCreator,
+    orgRole: verdict.orgRole,
+    allowEdit: SharedWorkflowTrust.mayEditContent(verdict),
+    allowPublish:
+      !!workflow.org_id && isOwner && SharedWorkflowTrust.canEditPublished(verdict),
+    isOwner,
   };
 }
 

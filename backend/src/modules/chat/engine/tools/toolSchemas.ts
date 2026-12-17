@@ -126,7 +126,7 @@ export const WORKFLOW_TOOLS = [
     function: {
       name: "read_workflow",
       description:
-        "Read the full instructions (prompt) of a workflow by its ID. Call this after list_workflows to load a specific workflow's prompt, then follow those instructions.",
+        "Read a workflow by its ID. Use the returned instructions or template according to the workflow policy.",
       parameters: {
         type: "object",
         properties: {

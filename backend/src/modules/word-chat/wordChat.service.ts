@@ -943,7 +943,13 @@ export async function prepareWordChatStream(
       "replace",
       { timeZone, now: new Date(), userSentAt },
     );
-    const workflowStore = await buildWorkflowStore(userId, userEmail, db);
+    const workflowStore = await buildWorkflowStore(
+      userId,
+      userEmail,
+      db,
+      null,
+      lastUser?.workflow?.id,
+    );
 
     return {
       ok: true,

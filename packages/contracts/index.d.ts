@@ -663,7 +663,7 @@ export type AssistantEvent =
         version_id: string;
       }[];
     }
-  | { type: "workflow_applied"; workflow_id: string; title: string }
+  | { type: "workflow_applied"; workflow_id: string; title: string; shared?: boolean }
   | {
       type: "doc_edited";
       filename: string;

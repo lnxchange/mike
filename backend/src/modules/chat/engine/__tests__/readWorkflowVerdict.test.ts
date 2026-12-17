@@ -1,9 +1,9 @@
 import { expect, it, vi } from "vitest";
 
-const canUse = vi.hoisted(() => vi.fn(async () => true));
+const canUse = vi.hoisted(() => vi.fn(async () => "creator" as const));
 vi.mock("../../../../lib/workflowWorkspace", async (original) => ({
   ...(await original<typeof import("../../../../lib/workflowWorkspace")>()),
-  canUseWorkflowInWorkspace: canUse,
+  workflowUseInWorkspace: canUse,
 }));
 import { runToolCalls } from "../tools/toolDispatcher";
 import type { WorkflowStore } from "../types";

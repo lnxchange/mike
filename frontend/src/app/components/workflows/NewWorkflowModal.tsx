@@ -966,7 +966,9 @@ export function NewWorkflowModal({
                                 disabled={
                                     loading ||
                                     (isEditing &&
-                                        editWorkflow?.is_owner === false)
+                                        (editWorkflow?.allow_publish === false ||
+                                            (editWorkflow?.allow_publish == null &&
+                                                editWorkflow?.is_owner === false)))
                                 }
                             />
                         ) : null}

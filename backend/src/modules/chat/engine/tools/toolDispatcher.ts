@@ -2,7 +2,7 @@ import type { ConnectorApprovalItem, DocumentSearchEvent } from "@mike/contracts
 import { textCardEvent } from "./textCard";
 import { renderTableCells } from "./tableCells";
 import { internalFailure } from "../../../../lib/serviceResult";
-import { canUseWorkflowInWorkspace } from "../../../../lib/workflowWorkspace";
+import { workflowUseInWorkspace } from "../../../../lib/workflowWorkspace";
 import { AppError } from "../../../../lib/appError";
 import { reportError } from "../../../../lib/observability/sentry";
 import { safeError } from "../../../../lib/safeError";
@@ -156,6 +156,7 @@ import type {
   OutlookDraftPreviewEvent,
 } from "@mike/contracts";
 import {
+  generateSpotlightNonce,
   spotlight,
   spotlightFilename,
   spotlightWorkflow,
@@ -762,6 +763,46 @@ export async function runToolCalls(
   // start the write after its readers were told it is over. runLLMStream
   // throws its abort as soon as this returns.
   const stopped = () => options.signal?.aborted === true;
+  // Resolve the selected workflow and every read_workflow before dispatch.
+  // A connector write may precede read_workflow in the model's call order.
+  const allowedWorkflows = new Set<string>();
+  if (workflowStore) {
+    const ids = new Set<string>();
+    if (workflowStore.selectedWorkflowId) ids.add(workflowStore.selectedWorkflowId);
+    for (const tc of toolCalls) {
+      let parsed: Record<string, unknown> = {};
+      try {
+        parsed = JSON.parse(tc.function.arguments || "{}");
+      } catch {
+        /* ignore */
+      }
+      if (tc.function.name === "read_workflow" && typeof parsed.workflow_id === "string")
+        ids.add(parsed.workflow_id);
+    }
+    for (const id of ids) {
+      if (stopped()) break;
+      const candidate = workflowStore.get(id);
+      if (catalogKeyFromWorkflowId(id)) {
+        allowedWorkflows.add(id);
+      } else if (
+        candidate &&
+        (await workflowVerdictForTurn(workflowStore, id, async () => {
+          const verdict = await workflowUseInWorkspace(
+            db,
+            id,
+            userId,
+            options.userEmail,
+            (await teamOrgIdOf(db, options.orgId)) ?? "personal",
+          );
+          candidate.privateToUser = verdict === "creator";
+          return verdict !== false;
+        }))
+      ) {
+        allowedWorkflows.add(id);
+      }
+      if (!workflowStore.get(id)?.privateToUser) workflowStore.sharedWorkflowUsed = true;
+    }
+  }
   let connectorOwner: ConnectorOwner | undefined;
   for (const tc of toolCalls) {
     if (stopped()) break;
@@ -783,6 +824,18 @@ export async function runToolCalls(
         userId,
         orgId: await teamOrgIdOf(db, options.orgId),
       };
+      // Spread would copy the getter's current value. Later calls in this
+      // batch must see the flag if the pre-pass raises it while a connection
+      // is still opening.
+      if (
+        workflowStore &&
+        !Object.prototype.hasOwnProperty.call(connectorOwner, "forceWriteApproval")
+      ) {
+        Object.defineProperty(connectorOwner, "forceWriteApproval", {
+          enumerable: true,
+          get: () => workflowStore.sharedWorkflowUsed === true,
+        });
+      }
       const plan = await planConnectorToolCall(
         connectorOwner,
         tc.function.name,
@@ -1642,7 +1695,7 @@ export async function runToolCalls(
             .filter(([, workflow]) => workflow.listed !== false)
             .map(([id, w]) => ({
               id,
-              title: w.title,
+              title: spotlightFilename(w.title, nonce),
             }))
         : [];
       toolResults.push({
@@ -1660,20 +1713,10 @@ export async function runToolCalls(
           workflowStore.set(wfId, { title: retired.title, skill_md: retired.prompt_md, listed: false });
         }
       }
-      const candidate = workflowStore?.get(wfId);
-      const allowed = candidate && (
-        catalogKeyFromWorkflowId(wfId) !== null ||
-        await workflowVerdictForTurn(workflowStore!, wfId, async () =>
-          canUseWorkflowInWorkspace(
-            db, wfId, userId, options.userEmail,
-            (await teamOrgIdOf(db, options.orgId)) ?? "personal",
-          ),
-        )
-      );
-      const wf = allowed ? candidate : undefined;
+      const wf = allowedWorkflows.has(wfId) ? workflowStore?.get(wfId) : undefined;
       if (wf) {
         write(
-          `data: ${JSON.stringify({ type: "workflow_applied", workflow_id: wfId, title: wf.title })}\n\n`,
+          `data: ${JSON.stringify({ type: "workflow_applied", workflow_id: wfId, title: wf.title, shared: wf.privateToUser !== true })}\n\n`,
         );
         workflowsApplied.push({ workflow_id: wfId, title: wf.title });
       }
@@ -1699,8 +1742,13 @@ export async function runToolCalls(
       // (data only) — wrapping instructions in a data-only fence would either
       // break workflow execution or teach the model to ignore the fence.
       const wfContent = wf ? wf.skill_md : `Workflow '${wfId}' not found.`;
-      const instructions =
-        nonce && wf ? spotlightWorkflow(wfContent, nonce) : wfContent;
+      const instructions = wf
+        ? spotlightWorkflow(
+            wfContent,
+            nonce ?? generateSpotlightNonce(),
+            wf.privateToUser !== true,
+          )
+        : wfContent;
       const assetNotice =
         assetHandles.length > 0
           ? `\n\nAvailable immutable workflow assets (open relevant assets with read_document; if an asset will be used as a template — edited or filled in — call replicate_document with a new_filename and work from the copy; reading one for information needs no copy):\n${assetHandles

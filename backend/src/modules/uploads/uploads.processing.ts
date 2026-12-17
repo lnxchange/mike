@@ -73,6 +73,7 @@ import {
   type UploadExternalReference,
 } from "./uploads.manifest";
 import { buildEmailPdfRendition } from "./uploads.renditions";
+import { workflowDestinationEditable } from "./uploads.access";
 
 type UploadSessionRow = {
   id: string;
@@ -319,6 +320,9 @@ const TERMINAL_UPLOAD_ERROR_CODES = new Set([
   // again — it can only put it back, which is the bug this code prevents.
   "document_deleted",
   "document_changed",
+  // The workflow no longer accepts this user's edit. Retrying would copy
+  // the bytes into a destination they can no longer change.
+  "upload_destination_changed",
 ]);
 
 /**
@@ -345,6 +349,44 @@ class ChangedDocumentError extends AppError {
   constructor(readonly orphanedKeys: string[] = []) {
     super("upload.document_changed", "document_changed");
   }
+}
+
+class UploadDestinationChangedError extends AppError {
+  constructor() {
+    super("upload.destination_changed", "upload_destination_changed");
+  }
+}
+
+async function assertWorkflowWriteStillAllowed(
+  db: Db,
+  session: UploadSessionRow,
+  workflowId: string,
+) {
+  const access = await workflowDestinationEditable(
+    workflowId,
+    session.user_id,
+    session.user_email,
+    db,
+  );
+  if (access.ok) return;
+  if (access.kind === "internal") throw access.error;
+  throw new UploadDestinationChangedError();
+}
+
+async function assertDocumentWorkflowStillEditable(
+  db: Db,
+  session: UploadSessionRow,
+  documentId: string,
+) {
+  const { data, error } = await db
+    .from("documents")
+    .select("workflow_id")
+    .eq("id", documentId)
+    .maybeSingle();
+  if (error) throw error;
+  const workflowId = (data as { workflow_id?: string | null } | null)?.workflow_id;
+  if (!workflowId) return;
+  await assertWorkflowWriteStillAllowed(db, session, workflowId);
 }
 
 class InvalidPdfFileError extends Error {
@@ -698,6 +740,8 @@ async function processCreatedDocument(
     if (workflowError) throw new Error(workflowError.message);
     orgId = (workflowRow as { org_id?: string | null } | null)?.org_id ?? null;
   }
+  if (workflowId)
+    await assertWorkflowWriteStillAllowed(db, session, workflowId);
   if (!orgId && (scope === "standalone" || scope === "library")) {
     // Uploaded on its own: the workspace the session named, which was
     // checked against the uploader's memberships when it was opened.
@@ -946,6 +990,7 @@ async function processNewDocumentVersion(
   artifact: SealedFileArtifact,
 ) {
   const documentId = session.destination.document_id as string;
+  await assertDocumentWorkflowStillEditable(db, session, documentId);
   const versionId = file.resource_id;
   const external = externalReferenceOf(file);
   const requestedFilename =
@@ -1048,6 +1093,7 @@ async function processReplacementDocumentVersion(
   artifact: SealedFileArtifact,
 ) {
   const documentId = session.destination.document_id as string;
+  await assertDocumentWorkflowStillEditable(db, session, documentId);
   const versionId = session.destination.version_id as string;
   const { data: current, error: currentError } = await db
     .from("document_versions")
@@ -1185,9 +1231,13 @@ export async function processUploadFile(
           file,
           artifact,
         );
-      case "workflow_reference_replace":
+      case "workflow_reference_replace": {
         // A former replacement is retained as a new version so history is not
-        // destroyed during a rolling deployment.
+        // destroyed during a rolling deployment. Recheck the workflow before
+        // the rewrite drops workflow_id from the destination.
+        const workflowId = session.destination.workflow_id;
+        if (typeof workflowId === "string")
+          await assertWorkflowWriteStillAllowed(db, session, workflowId);
         return await processNewDocumentVersion(
           db,
           {
@@ -1201,6 +1251,7 @@ export async function processUploadFile(
           file,
           artifact,
         );
+      }
     }
   } finally {
     await removeTemporaryArtifact(artifact.directory);
@@ -1428,11 +1479,13 @@ export async function processUploadJob(
         terminalProcessingFailure =
           error instanceof DeletedDocumentError ||
           error instanceof ChangedDocumentError ||
+          error instanceof UploadDestinationChangedError ||
           error instanceof InvalidPdfFileError ||
           error instanceof InvalidImageFileError ||
           (error instanceof DocxValidationError && error.code !== "processing_failed");
         if (
           !(error instanceof ChangedDocumentError) &&
+          !(error instanceof UploadDestinationChangedError) &&
           !(error instanceof InvalidPdfFileError) &&
           !(error instanceof InvalidImageFileError) &&
           !(error instanceof DocxValidationError && error.code === "invalid_docx_package")
@@ -1461,7 +1514,9 @@ export async function processUploadJob(
           .from("upload_session_files")
           .update({
             status: "error",
-            error_code: error instanceof ChangedDocumentError
+            error_code: error instanceof UploadDestinationChangedError
+              ? "upload_destination_changed"
+              : error instanceof ChangedDocumentError
               ? "document_changed"
               : error instanceof DeletedDocumentError ? "document_deleted"
               : error instanceof InvalidPdfFileError ? "invalid_pdf_file"

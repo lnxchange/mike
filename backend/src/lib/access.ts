@@ -39,6 +39,7 @@ import {
     type ContentGrantKind,
 } from "./contentAccess";
 import { isPersonalOrg, teamOrgIdOf } from "./personalOrgs";
+import { SharedWorkflowTrust } from "./sharedWorkflowTrust";
 import {
     can,
     isProjectRole,
@@ -645,6 +646,7 @@ type WorkflowRow = {
     user_id: string | null;
     org_id?: string | null;
     visibility?: string | null;
+    creator_authored?: boolean;
 };
 
 export type WorkflowAccess =
@@ -666,7 +668,7 @@ export async function checkWorkflowAccess(
 ): Promise<WorkflowAccess> {
     const { data } = await db
         .from("workflows")
-        .select("id, user_id, org_id, visibility, archived_at")
+        .select("id, user_id, org_id, visibility, archived_at, creator_authored")
         .eq("id", workflowId)
         .maybeSingle();
     if (!data || data.archived_at) return { ok: false };
@@ -764,7 +766,12 @@ export async function ensureDocAccess(
         );
         return access.ok
             ? resourceAccessFor(
-                  access.projectRole,
+                  SharedWorkflowTrust.contentRole({
+                      visibility: access.workflow.visibility,
+                      projectRole: access.projectRole,
+                      isCreator: access.isCreator,
+                      orgRole: access.orgRole,
+                  }),
                   access.orgRole,
                   !!doc.user_id && doc.user_id === userId,
               )

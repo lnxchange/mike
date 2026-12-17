@@ -365,6 +365,7 @@ describe("upload session workflow destination", () => {
       isCreator: false,
       orgRole: null,
       projectRole: "viewer",
+      workflow: { id: WORKFLOW_ID, user_id: "author", visibility: "private" },
     });
 
     const response = await request(app)
@@ -396,6 +397,7 @@ describe("upload session workflow destination", () => {
       isCreator: false,
       orgRole: null,
       projectRole: "editor",
+      workflow: { id: WORKFLOW_ID, user_id: "author", visibility: "private" },
     });
 
     const response = await request(app)
@@ -403,5 +405,25 @@ describe("upload session workflow destination", () => {
       .send(workflowManifest());
 
     expect(response.status).toBe(201);
+  });
+
+  it("refuses an editor of a published workflow who is not its creator or an admin", async () => {
+    mocks.checkWorkflowAccess.mockResolvedValue({
+      ok: true,
+      isCreator: false,
+      orgRole: "member",
+      projectRole: "editor",
+      workflow: { id: WORKFLOW_ID, user_id: "author", visibility: "organization" },
+    });
+
+    const response = await request(app)
+      .post("/upload-sessions")
+      .send(workflowManifest());
+
+    expect(response.status).toBe(403);
+    expect(response.body.detail).toBe(
+      "You do not have permission to add documents to this workflow.",
+    );
+    expect(mocks.rpc).not.toHaveBeenCalled();
   });
 });
