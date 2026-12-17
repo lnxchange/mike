@@ -4,7 +4,7 @@ import { createHash } from "node:crypto";
 import express from "express";
 import cors from "cors";
 import helmet from "helmet";
-import rateLimit, { ipKeyGenerator } from "express-rate-limit";
+import { ipKeyGenerator, rateLimit } from "express-rate-limit";
 import { chatRouter } from "./modules/chat/chat.routes";
 import { wordChatRouter } from "./modules/word-chat/wordChat.routes";
 import { projectsRouter } from "./modules/projects/projects.routes";
@@ -141,7 +141,10 @@ const exportLimiter = makeLimiter({
   message: "Too many export requests. Please try again later.",
   // The limiter runs before the router's requireAuth, so without this a
   // request that is refused (no session, no access, an invalid body) would
-  // spend the budget of everyone behind the same address.
+  // spend the budget of everyone behind the same address. express-rate-limit
+  // 8.7.4 is the first release that decrements such a request once: 8.7.3
+  // could subtract it twice when finish and close overlapped, which erased
+  // earlier successful exports from the same budget.
   skipFailedRequests: true,
 });
 

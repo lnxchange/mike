@@ -571,6 +571,12 @@ authRouter.post("/logout", asyncRoute(async (req, res) => {
   // This browser is signed out either way. Someone who asked to end every
   // session must not be told that it happened when it did not.
   if (scope === "global" && !outcome.accepted) {
+    if (outcome.sessionMissing) {
+      return res.status(401).json({
+        code: "cookie_session_required",
+        detail: AuthSessionRevocation.NO_SESSION_DETAIL,
+      });
+    }
     res.set("retry-after", "5");
     return sendInternalError(res, outcome.failure, 503, {
       report: false,

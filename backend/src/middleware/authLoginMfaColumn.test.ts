@@ -4,7 +4,7 @@
 // the degraded state is reported once per process instead of being silent,
 // through the same schema-out-of-date gate as every other missing migration.
 import express from "express";
-import rateLimit from "express-rate-limit";
+import { rateLimit } from "express-rate-limit";
 import request from "supertest";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AppError } from "../lib/appError";

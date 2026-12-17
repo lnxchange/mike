@@ -117,6 +117,10 @@ describe("auth routes", () => {
     for (const method of Object.values(authClient.auth.mfa)) {
       method.mockReset();
     }
+    authClient.auth.getSession.mockResolvedValue({
+      data: { session },
+      error: null,
+    });
   });
 
   it("rejects an auth mutation from an untrusted origin", async () => {
@@ -717,9 +721,67 @@ describe("auth routes", () => {
       .send({ scope: "global" });
 
     expect(response.status).toBe(204);
+    expect(authClient.auth.getSession).toHaveBeenCalledOnce();
     expect(authClient.auth.signOut).toHaveBeenCalledWith({ scope: "global" });
     expect(clearRequestAuthCookies).toHaveBeenCalledTimes(1);
     expect(reportError).not.toHaveBeenCalled();
+  });
+
+  // auth-js returns { error: null } when there is no session and does not
+  // call GoTrue. A retry after a failed global sign-out has already lost its
+  // cookies, so that answer must not become a 204.
+  it("does not report success for a sign-out everywhere that has no session", async () => {
+    authClient.auth.getSession.mockResolvedValue({
+      data: { session: null },
+      error: null,
+    });
+    authClient.auth.signOut.mockResolvedValue({ error: null });
+
+    const response = await request(app)
+      .post("/auth/logout")
+      .set("Origin", origin)
+      .send({ scope: "global" });
+
+    expect(response.status).toBe(401);
+    expect(response.body).toEqual({
+      code: "cookie_session_required",
+      detail:
+        "Your session has expired. Sign in again to end your other sessions.",
+    });
+    expect(authClient.auth.signOut).not.toHaveBeenCalled();
+    expect(clearRequestAuthCookies).toHaveBeenCalledTimes(1);
+    expect(reportError).not.toHaveBeenCalled();
+  });
+
+  it("does not report success when the session needed for a global sign-out cannot be read", async () => {
+    const cause = Object.assign(new Error("upstream unavailable"), {
+      __isAuthError: true,
+      status: 503,
+      name: "AuthRetryableFetchError",
+    });
+    authClient.auth.getSession.mockResolvedValue({
+      data: { session: null },
+      error: cause,
+    });
+    authClient.auth.signOut.mockResolvedValue({ error: null });
+    const consoleError = vi.spyOn(console, "error").mockImplementation(() => {});
+
+    const response = await request(app)
+      .post("/auth/logout")
+      .set("Origin", origin)
+      .send({ scope: "global" });
+
+    expect(response.status).toBe(503);
+    expect(response.body).toMatchObject({
+      code: "upstream_unavailable",
+      detail:
+        "You are signed out on this device, but your other sessions could not be ended. Try again in a few minutes.",
+    });
+    expect(authClient.auth.signOut).not.toHaveBeenCalled();
+    expect(clearRequestAuthCookies).toHaveBeenCalledTimes(1);
+    expect(reportError).toHaveBeenCalledOnce();
+    expect((reportError.mock.calls[0][0] as AppError).cause).toBe(cause);
+    consoleError.mockRestore();
   });
 
   describe("password change with sign-out", () => {
@@ -771,6 +833,26 @@ describe("auth routes", () => {
         consoleError.mockRestore();
       },
     );
+
+    it("does not claim other sessions ended when the password change has no session to revoke them with", async () => {
+      authClient.auth.getSession.mockResolvedValue({
+        data: { session: null },
+        error: null,
+      });
+      authClient.auth.signOut.mockResolvedValue({ error: null });
+
+      const response = await request(app)
+        .patch("/auth/password")
+        .set("Origin", origin)
+        .send({ password: "correct-horse-battery", signOut: true });
+
+      expect(response.status).toBe(200);
+      expect(response.body.sessionsRevoked).toBe(false);
+      expect(authClient.auth.updateUser).toHaveBeenCalled();
+      expect(authClient.auth.signOut).not.toHaveBeenCalled();
+      expect(clearRequestAuthCookies).toHaveBeenCalledTimes(1);
+      expect(reportError).not.toHaveBeenCalled();
+    });
 
     it("does not revoke sessions when the password change does not ask to", async () => {
       const response = await request(app)
