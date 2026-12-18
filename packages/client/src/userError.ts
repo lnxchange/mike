@@ -181,6 +181,7 @@ export const CODE_KINDS: Readonly<Record<string, UserErrorKind>> = {
     validation_failed: "validation",
     invalid_request: "validation",
     invalid_json: "validation",
+    unsupported_encoding: "validation",
     password_too_short: "validation",
     password_too_long: "validation",
     email_address_invalid: "validation",

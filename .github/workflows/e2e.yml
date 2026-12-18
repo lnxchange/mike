@@ -79,6 +79,7 @@ jobs:
       - uses: actions/setup-node@v7.1.0
         with:
           node-version: 22
+          check-latest: true
           cache: npm
           cache-dependency-path: |
             package-lock.json
@@ -160,6 +161,7 @@ jobs:
       - uses: actions/setup-node@v7.1.0
         with:
           node-version: 22
+          check-latest: true
           cache: npm
 
       # Three installs: the root package (Playwright + the e2e tooling), the

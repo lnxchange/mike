@@ -30,6 +30,7 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: 22
+          check-latest: true
           cache: npm
           cache-dependency-path: ${{ matrix.dir }}/package-lock.json
       - name: Validate package.json and lockfile parse
