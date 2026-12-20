@@ -3,7 +3,8 @@
 Sealed DOCX uploads are checked before destination storage copies, conversion,
 or document/version writes. The checks cover required package parts, the main
 Word relationship, content type, document/body namespace identity, XML syntax,
-DTD rejection, fatal BOM-aware UTF-8/UTF-16 decoding, and declared/actual byte
+DTD and `<!ENTITY` declaration rejection, a 2,500 ZIP central-directory record
+cap, fatal BOM-aware UTF-8/UTF-16 decoding, and declared/actual byte
 ceilings. They are not full OOXML schema validation.
 
 Validation uses the existing `validateDocxPackage` extraction operation. With
