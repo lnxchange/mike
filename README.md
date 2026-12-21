@@ -42,12 +42,23 @@ and local email capture without requiring managed infrastructure.
    cp backend/.env.example backend/.env
    ```
 
-2. In `backend/.env`, set `DOWNLOAD_SIGNING_SECRET` and
-   `USER_API_KEYS_ENCRYPTION_SECRET` to separate values generated with:
+2. Give this checkout its own secrets:
 
    ```bash
-   openssl rand -hex 32
+   npm run setup:secrets
    ```
+
+   That writes `DOWNLOAD_SIGNING_SECRET` and
+   `USER_API_KEYS_ENCRYPTION_SECRET` in `backend/.env` when they are missing
+   or still the template placeholder. It also gives the bundled Supabase its
+   own JWT secret and the two keys signed with it (`SUPABASE_JWT_SECRET`,
+   `SUPABASE_PUBLISHABLE_KEY` and `SUPABASE_SECRET_KEY` in `.env`), without
+   which Compose will not start Supabase. It fills in only values that are
+   missing, empty or still a template or published demo value, and never
+   changes a secret that is already set. To set the backend secrets by hand,
+   give each its own `openssl rand -hex 32`. The Supabase keys must be signed
+   with the secret; see "The bundled Supabase's JWT secret" in
+   `docs/deployment.md`.
 
 3. Add an Anthropic, Gemini, or OpenAI API key to `backend/.env`, unless you
    plan to use Ollama exclusively.
