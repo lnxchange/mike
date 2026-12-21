@@ -423,6 +423,32 @@ Use:
 - the service-role key for backend `SUPABASE_SECRET_KEY`; and
 - the internal Mike backend origin for frontend `API_BASE_URL`.
 
+The backend refuses Supabase's published demo keys in production, and also
+outside production when `FRONTEND_URL` or `API_PUBLIC_URL` is not a loopback
+address. A hosted Supabase project already has its own keys; use them. For
+the bundled Compose Supabase, run `npm run setup:secrets` (see "The bundled
+Supabase's JWT secret").
+
+A Compose install that upgrades onto this change is affected as follows:
+
+- `docker-compose.yml` no longer contains a JWT secret or keys. It reads
+  `SUPABASE_JWT_SECRET`, `SUPABASE_PUBLISHABLE_KEY` and `SUPABASE_SECRET_KEY`
+  from the compose-root `.env`. Until all three belong to this install, the
+  `supabase-guard` job stops the database, Auth and the data API from
+  starting. Before upgrading, run `npm run setup:secrets`. If you replaced
+  the demo secret by editing `docker-compose.yml`, first copy that secret to
+  `SUPABASE_JWT_SECRET` in `.env` (see "The bundled Supabase's JWT secret").
+- The gateway's public listener (`GATEWAY_PORT`, default 54321) now binds
+  `127.0.0.1` instead of every interface. A reverse proxy on the same host
+  keeps working. If users open Auth's mailed links or the Google sign-in
+  callback at `http://<host>:54321` directly, set
+  `GATEWAY_BIND_ADDRESS=0.0.0.0` in the compose-root `.env`, after the step
+  above.
+- Outside production, the backend now also refuses the published demo keys
+  when `FRONTEND_URL` or `API_PUBLIC_URL` is not a loopback address. The
+  error is the same `<VARIABLE> is a published Supabase demo key`.
+  Development on `localhost` and the Supabase CLI stack are unchanged.
+
 Set backend `API_PUBLIC_URL` to the browser-reachable frontend gateway, including
 its `/api` prefix (for example, `https://app.example.com/api`). OAuth providers,
 including MCP connectors, must return through that public gateway; never use an
@@ -577,6 +603,77 @@ never uses personal keys: it runs on the organization's key for a provider,
 and otherwise on the globally configured key. `EXA_API_KEY` is server-only
 (there is no per-user Exa setting) and is used only as a fallback after an
 official host blocks a direct download.
+
+### The bundled Supabase's JWT secret
+
+The Compose stack's Postgres, Auth and data API (PostgREST) trust every JWT
+signed with `SUPABASE_JWT_SECRET`. The backend's two Supabase keys are such
+JWTs:
+
+- `SUPABASE_PUBLISHABLE_KEY` carries the `anon` role.
+- `SUPABASE_SECRET_KEY` carries `service_role`, which bypasses row-level
+  security and may use Auth's admin API.
+
+Anyone who knows the secret can sign a `service_role` token. The gateway
+passes `/rest/v1` and `/auth/v1` through to those services, so each install
+needs a secret nobody else has. The only services given it are the
+database, Auth, the data API and `supabase-guard`. No Mike service reads it.
+
+`npm run setup:secrets` writes all three values to the compose-root `.env`:
+a random 64-character secret, and both keys signed with it (HS256, valid for
+ten years). As with the other secrets, it fills in only values that are
+missing, empty, or one of Supabase's published demo values, and never
+changes a secret that is already set. Two cases differ:
+
+- If you set your own `SUPABASE_JWT_SECRET`, it signs any missing key with
+  that secret. Write it on one line, unquoted or in plain quotes, using only
+  letters, digits and `._~+/=:@%-`. Compose reads `#`, `$` and escapes
+  differently from the script, so it refuses to sign with any other value.
+- If a key is set to a non-demo value and there is no secret, it changes
+  nothing and stops with a message naming `SUPABASE_JWT_SECRET`. Set it to
+  the secret that signed the key, or delete both keys to start over.
+
+Before the database, Auth or the data API starts, the `supabase-guard` job
+checks four things:
+
+- the secret is set;
+- it is at least 32 characters long;
+- it is not Supabase's published demo secret;
+- it signed both keys, each with its own role.
+
+If a check fails, `docker compose up` stops with `service "supabase-guard"
+didn't complete successfully`, and `docker compose logs supabase-guard`
+names the variable at fault, never its value. The job runs without network
+access or `env_file`.
+
+An install that previously put its own secret in `docker-compose.yml` and
+the keys in the compose-root `.env` can upgrade without signing anyone out:
+
+1. Copy the secret to `SUPABASE_JWT_SECRET` in that `.env`.
+2. Discard the local edits with `git checkout docker-compose.yml`.
+3. Update the checkout and run `docker compose up -d`.
+
+The keys stay valid. An install still on the demo values needs
+`npm run setup:secrets` and then `docker compose up -d`.
+
+To rotate the secret, delete all three values, run `npm run setup:secrets`,
+then run `docker compose up -d`. That recreates every service that reads
+them. Access tokens signed with the old secret stop validating, so users may
+have to sign in again. Stored data is unaffected.
+
+The gateway's public listener binds `127.0.0.1` unless
+`GATEWAY_BIND_ADDRESS` in the compose-root `.env` says otherwise. Browsers
+reach it for Auth's mailed confirmation, email-change and password-reset
+links and for the Google sign-in callback, which Auth builds from
+`SUPABASE_PUBLIC_URL`. When users open Mike from other machines, either:
+
+- point `SUPABASE_PUBLIC_URL` at an https host on your reverse proxy that
+  forwards to `127.0.0.1:54321`; or
+- set `GATEWAY_BIND_ADDRESS` to `0.0.0.0`, or to one interface's address, to
+  publish the port itself.
+
+Whichever you choose, the backend refuses the published demo keys whenever
+`FRONTEND_URL` or `API_PUBLIC_URL` is not a loopback address.
 
 ### Error tracking
 
