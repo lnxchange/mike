@@ -926,6 +926,39 @@ export async function deleteUserProjects(
 }
 
 /**
+ * An organization's audit events must still say who acted once that person's
+ * account is gone. The actor id stays on the row (it is not a foreign key),
+ * but the profile that turned it into a name is about to be erased, and
+ * events written by database functions never recorded an email. Stamp the
+ * email on those rows now, while it is still known. Runs after the personal
+ * rows are deleted, so only organization events remain for this actor.
+ */
+class OrgAuditActorRetention {
+    static async retain(
+        db: Db,
+        userId: string,
+        userEmail?: string | null,
+    ) {
+        let email = userEmail?.trim() || null;
+        if (!email) {
+            const { data, error } = await db
+                .from("user_profiles")
+                .select("email")
+                .eq("user_id", userId);
+            await throwIfError(error, "Failed to read the audit actor's email");
+            email = ((data ?? []) as { email?: string | null }[])[0]?.email?.trim() || null;
+        }
+        if (!email) return;
+        const { error } = await db
+            .from("audit_events")
+            .update({ user_email: email })
+            .eq("user_id", userId)
+            .is("user_email", null);
+        await throwIfError(error, "Failed to retain organization audit attribution");
+    }
+}
+
+/**
  * Erase personal account data after checking organization ownership blockers.
  * Retain organization work and contributed folder trees in surviving projects,
  * detaching the departing user's attribution before their account is removed.
@@ -957,7 +990,8 @@ export async function deleteUserAccountData(
     const departure = await db.rpc("prepare_account_org_departures", { p_user_id: userId });
     await throwIfError(departure.error, "Failed to hand over organization work");
 
-    for (const personalOrgId of await listPersonalOrgIds(db, userId)) {
+    const personalOrgIds = [...(await listPersonalOrgIds(db, userId))];
+    for (const personalOrgId of personalOrgIds) {
         await deleteOrgContent(db, personalOrgId);
     }
 
@@ -1025,10 +1059,14 @@ export async function deleteUserAccountData(
                   .delete()
                   .eq("shared_with_email", userEmail.trim().toLowerCase())
             : Promise.resolve({ error: null }),
-        // Personal history is erased; organization history keeps its action
-        // evidence without the departing account identifier or email.
+        // Personal history is erased: events outside any organization and
+        // those of the personal workspace, which is removed with the account.
+        // A team organization's events are its own record and keep their
+        // actor (see OrgAuditActorRetention below).
         db.from("audit_events").delete().eq("user_id", userId).is("org_id", null),
-        db.from("audit_events").update({ user_id: null, user_email: null }).eq("user_id", userId).not("org_id", "is", null),
+        personalOrgIds.length
+            ? db.from("audit_events").delete().eq("user_id", userId).in("org_id", personalOrgIds)
+            : Promise.resolve({ error: null }),
         db.from("quick_actions").delete().eq("user_id", userId),
         db
             .from("default_workflow_installations")
@@ -1040,6 +1078,7 @@ export async function deleteUserAccountData(
     for (const result of results) {
         await throwIfError(result.error, "Failed to delete account data");
     }
+    await OrgAuditActorRetention.retain(db, userId, userEmail);
 
     const { error: workflowsError } = await db
         .from("workflows")

@@ -232,6 +232,7 @@ function makeDb(
             let mode: "select" | "delete" | "update" = "select";
             let patch: Row = {};
             let limitCount = Infinity;
+            let rangeFrom = 0;
             let uriTooLong = false;
             const orders: Array<[string, boolean]> = [];
             const narrow = (next: (row: Row) => boolean) => {
@@ -266,6 +267,12 @@ function makeDb(
                 },
                 limit: (count: number) => {
                     limitCount = count;
+                    return query;
+                },
+                // Offset pages, as the personal organization's content sweep reads.
+                range: (from: number, to: number) => {
+                    rangeFrom = from;
+                    limitCount = to - from + 1;
                     return query;
                 },
                 order: (column: string, options?: { ascending?: boolean }) => {
@@ -344,7 +351,7 @@ function makeDb(
                             return 0;
                         });
                         result = {
-                            data: rows.slice(0, Math.min(limitCount, options.maxRows ?? Infinity)),
+                            data: rows.slice(rangeFrom, rangeFrom + Math.min(limitCount, options.maxRows ?? Infinity)),
                             error: null,
                         };
                     }
@@ -745,10 +752,15 @@ describe("deleteUserAccountData", () => {
                 { id: "w1", user_id: "u1" },
                 { id: "w-other", user_id: "u2" },
             ],
+            organizations: [
+                { id: "personal-u1", kind: "personal", personal_user_id: "u1" },
+            ],
             audit_events: [
-                { id: "a1", user_id: "u1" },
-                { id: "a2", user_id: "u1" },
-                { id: "a-other", user_id: "u2" },
+                { id: "a1", user_id: "u1", org_id: null, user_email: "u1@example.com" },
+                { id: "a2", user_id: "u1", org_id: "personal-u1", user_email: "u1@example.com" },
+                { id: "a-org", user_id: "u1", org_id: "team-1", user_email: "u1@example.com", action: "org.private_content.opened" },
+                { id: "a-departed", user_id: "u1", org_id: "team-1", user_email: null, action: "org.departure.member.departed" },
+                { id: "a-other", user_id: "u2", org_id: "team-1", user_email: null },
             ],
             memory_files: [
                 {
@@ -798,9 +810,16 @@ describe("deleteUserAccountData", () => {
         expect(tables.workflow_open_source_submissions).toEqual([]);
         expect(ids(tables.workflows)).toEqual(["w-other"]);
 
-        // Audit rows carry PII (email, titles, prompt excerpts) and must be
-        // purged on account deletion — only the other user's row survives.
-        expect(ids(tables.audit_events)).toEqual(["a-other"]);
+        // Personal audit rows carry PII (email, titles, prompt excerpts) and
+        // are purged: those outside any organization and those of the
+        // personal workspace. A team organization's rows are its record and
+        // still say who acted, including rows a database function wrote
+        // without an email. Deleting an account must not erase attribution.
+        expect(tables.audit_events).toEqual([
+            { id: "a-org", user_id: "u1", org_id: "team-1", user_email: "u1@example.com", action: "org.private_content.opened" },
+            { id: "a-departed", user_id: "u1", org_id: "team-1", user_email: "U1@Example.COM", action: "org.departure.member.departed" },
+            { id: "a-other", user_id: "u2", org_id: "team-1", user_email: null },
+        ]);
 
         // Private app memory and personal-project memory are emptied under
         // their row locks before their owner rows cascade. A colleague's
