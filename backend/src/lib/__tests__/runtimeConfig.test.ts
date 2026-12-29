@@ -14,6 +14,7 @@ import {
   extractionLauncherWarnings,
   uploadProcessingConfiguration,
   storagePublicEndpointWarnings,
+  trustProxyHops,
   uploadSessionRateLimitConfiguration,
   validateRuntimeConfiguration,
 } from "../runtimeConfig";
@@ -26,6 +27,17 @@ const validProduction = {
   FRONTEND_URL: "https://app.example.test",
   API_PUBLIC_URL: "https://app.example.test/api",
 } as NodeJS.ProcessEnv;
+
+describe("proxies in front of the API", () => {
+  it("counts none when told so, which used to be read as one", () => {
+    for (const value of ["0", "00", " 0 "]) expect(trustProxyHops({ TRUST_PROXY_HOPS: value }), value).toBe(0);
+    for (const value of ["1", "2", "10"]) expect(trustProxyHops({ TRUST_PROXY_HOPS: value }), value).toBe(Number(value));
+  });
+
+  it("assumes one when nothing usable is said, as before", () => {
+    for (const value of [undefined, "", " ", "-1", "two"]) expect(trustProxyHops({ TRUST_PROXY_HOPS: value }), String(value)).toBe(1);
+  });
+});
 
 describe("runtime authentication configuration", () => {
   it("accepts a complete production configuration", () => {

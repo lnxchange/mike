@@ -163,7 +163,7 @@ export async function deleteWorkflowShare(
 ): Promise<
   | { ok: true }
   | { ok: false; kind: "not_found" }
-  | { ok: false; kind: "share_not_found"; detail: string }
+  | { ok: false; kind: "share_not_found" | "validation"; detail: string }
   | { ok: false; kind: "db_error"; error: unknown }
 > {
   const { workflowId, shareId, userId, userEmail } = params;
@@ -181,9 +181,11 @@ export async function deleteWorkflowShare(
     const result = await deleteOrgAccessOverride(db, {
       kind: "workflow",
       resourceId: workflowId,
+      orgId,
       userId: shareId,
+      visibility: wf.visibility,
     });
-    if (!result.ok) return { ok: false, kind: "db_error", error: result.detail };
+    if (!result.ok) return result;
     if (!result.removed)
       return {
         ok: false,
@@ -279,6 +281,7 @@ export async function shareWorkflow(
       db,
       orgId,
       normalizedEmails,
+      role,
       wf.user_id,
       wf.visibility,
     );

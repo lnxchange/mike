@@ -130,7 +130,8 @@ Confirmation is on by default because project, chat, review, and workflow
 shares and organization invitations are addressed by email: with autoconfirm
 on, anyone who registers an address first inherits whatever was shared with
 it. The backend also ignores an unconfirmed address when it matches grants and
-invitations. For a throwaway single-user stack you may set
+invitations, and an organization item is shared only with a member who has
+confirmed theirs. For a throwaway single-user stack you may set
 `GOTRUE_MAILER_AUTOCONFIRM=true` in the root `.env`, then recreate Auth:
 
 ```bash
