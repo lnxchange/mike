@@ -82,6 +82,10 @@
     "proxy-addr": "2.0.8",
     "qs": "^6.15.4",
     "source-map-js": "1.2.2",
-    "@modelcontextprotocol/sdk": "^1.32.0"
+    "@modelcontextprotocol/sdk": "^1.32.0",
+    "ws": "~8.23.4",
+    "office-addin-node-debugger": {
+      "ws": "~7.5.16"
+    }
   }
 }
